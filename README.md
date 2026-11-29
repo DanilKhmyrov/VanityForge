@@ -18,9 +18,9 @@ A generator for "vanity" crypto addresses: **EVM (ETH, BSC, Polygon, etc.)**, **
 - Exact rarity and time estimates, the chance of having found something by now; impossible patterns are flagged before the start
 - Find cards with the matching part highlighted, a QR code, a block-explorer link; history of all finds
 - The Mac doesn't sleep during a search, a find counter on the Dock icon, notifications; UI in English and Russian
-- **Portable checkpoints:** pause a wallet search and export a JSON file, then import it on another Mac to continue with the same conditions and cumulative counters
+- **Pause and resume:** pause a wallet search and continue it later; export a portable JSON checkpoint and import it on this or another Mac
 
-Checkpoint JSON contains settings, checked/found totals, and active elapsed time. It never contains private keys or the result feed. Since the random generator state isn't saved, importing resumes with fresh random candidates rather than replaying the exact candidate stream. Contract and demo searches aren't exportable yet.
+Checkpoint JSON contains settings, checked/found totals, and active elapsed time. It never contains private keys or the result feed. Since the random generator state isn't saved, importing resumes with fresh random candidates while preserving the conditions and cumulative counters. Contract and demo searches aren't exportable yet.
 
 ## Installation
 

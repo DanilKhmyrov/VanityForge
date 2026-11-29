@@ -1,0 +1,49 @@
+name: macOS release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: brew install rust
+
+      - name: Build the macOS disk image
+        run: ./app/scripts/make_dmg.sh
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VanityForge-${{ github.sha }}
+          path: app/VanityForge.dmg
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
+          ## What's new
+
+          - Pause and resume wallet searches.
+          - Export and import portable JSON checkpoints with the same search conditions and cumulative counters. Checkpoints do not contain private keys or found results; imported searches continue with fresh random candidates.
+          - Restrict newly created result directories to user-only access (`0700`) and key files to `0600`. Keys remain plaintext and are not encrypted.
+
+          The app is not notarized. On first launch, open **System Settings → Privacy & Security → Open Anyway**.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" app/VanityForge.dmg \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "VanityForge $GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
