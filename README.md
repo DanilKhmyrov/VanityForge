@@ -91,6 +91,8 @@ The app keeps them in `~/Library/Application Support/VanityForge/results/` (the 
 
 **Private keys are stored in plain text.** This is a generator, not a wallet: move the keys you need into secure storage and don't keep `results/` longer than necessary.
 
+Newly written result directories are restricted to the current user (`0700`), and result files containing keys use `0600` permissions. This limits local file access but does not encrypt the keys; copied files and backups may have different permissions.
+
 ## Repository layout
 
 ```

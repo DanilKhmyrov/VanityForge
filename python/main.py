@@ -42,11 +42,16 @@ def save_result(
         folder_name = "combo"
     save_dir = RESULTS_DIR / network_name / folder_name
     save_dir.mkdir(parents=True, exist_ok=True)
+    # Result files contain wallet private keys; restrict the directory and
+    # file to the current macOS user.
+    os.chmod(save_dir, 0o700)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     safe_addr = address[:12].replace("/", "_").replace(":", "_")
     filename = f"{timestamp}_{safe_addr}.txt"
     filepath = save_dir / filename
-    with open(filepath, "w") as f:
+    fd = os.open(filepath, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w") as f:
         f.write(f"Network:    {NETWORKS[network_name].name()}\n")
         f.write(f"Address:    {address}\n")
         f.write(f"Private:    {private_key}\n")
