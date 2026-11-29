@@ -273,6 +273,8 @@ final class SessionViewModel {
     var rarestGap: UInt64?
     private var totalFoundCount = 0
     private var lastFoundTotalChecked: UInt64 = 0
+    private(set) var pendingCheckpoint: SearchCheckpoint?
+    var hasPendingCheckpoint: Bool { pendingCheckpoint != nil }
     /// Инкрементируется на каждую находку — используется как seed для
     /// частиц (ParticleBurst), чтобы у каждой вспышки был свой узор.
     private(set) var burstSeed = 0
@@ -290,12 +292,13 @@ final class SessionViewModel {
     /// считается на лету из уже пришедшей статистики/находок.
     var liveRarity: UInt64? {
         guard (phase == .running || phase == .paused), let total = stats?.totalChecked,
-              !foundItems.isEmpty else { return nil }
-        return total / UInt64(foundItems.count)
+              totalFoundCount > 0 else { return nil }
+        return total / UInt64(totalFoundCount)
     }
 
     var isRunning: Bool { phase != .idle }
     var isSearching: Bool { phase == .running || phase == .pausing || phase == .resuming }
+    var cumulativeFoundCount: Int { totalFoundCount }
 
     /// Пойдёт ли текущий поиск кошельков на видеокарту: GPU-движок знает EVM и TRON.
     var willUseGPU: Bool {
@@ -581,12 +584,95 @@ final class SessionViewModel {
         if let seed = jazziconSeed, !jazziconGallery.contains(seed) { jazziconGallery[0] = seed }
     }
 
-    func start() {
-        guard phase == .idle, canStart else { return }
-        saveSettings()
+    func makeSearchCheckpoint() throws -> SearchCheckpoint {
+        guard phase == .paused else { throw CheckpointError.searchMustBePaused }
+        guard searchMode == .wallets else { throw CheckpointError.unsupportedSearchMode }
+        guard !fakeMode else { throw CheckpointError.demoMode }
+
+        let configuration = SearchCheckpoint.Configuration(
+            networks: orderedNetworks,
+            preset: isCustomPreset ? "all" : selectedPreset,
+            customPatternEnabled: isCustomPreset,
+            customPattern: customPatternText,
+            customPatternMode: customPatternMode.rawValue,
+            customPatternCaseSensitive: customPatternCaseSensitive,
+            selectedWords: activeWords.sorted(),
+            customWords: customWords,
+            splitKeyEnabled: splitKeyEnabled,
+            splitKeyPublic: splitKeyEnabled ? splitKeyTrimmed : "",
+            workerCount: workerCount,
+            useGPU: useGPU,
+            gpuLoad: gpuLoad,
+            bycatchEnabled: bycatchEnabled,
+            language: language.rawValue
+        )
+        let progress = SearchCheckpoint.Progress(
+            totalChecked: stats?.totalChecked ?? 0,
+            foundCount: totalFoundCount,
+            elapsedSeconds: stats?.elapsedSeconds ?? 0
+        )
+        let checkpoint = SearchCheckpoint(appVersion: Self.appVersion, configuration: configuration, progress: progress)
+        try checkpoint.validate()
+        return checkpoint
+    }
+
+    func importSearchCheckpoint(_ checkpoint: SearchCheckpoint) throws {
+        guard phase == .idle else { throw CheckpointError.activeSearch }
+        try checkpoint.validate()
+        let config = checkpoint.configuration
+        guard let customMode = CustomPatternMode(rawValue: config.customPatternMode) else {
+            throw CheckpointError.invalidPatternMode
+        }
+        guard let importedLanguage = AppLanguage(rawValue: config.language) else {
+            throw CheckpointError.invalidSettings
+        }
+        let networks = Set(config.networks)
+        guard !config.customPatternEnabled || !catalog.isLoaded || networks.contains(where: {
+            catalog.patternPossible(config.customPattern, mode: customMode, network: $0,
+                                    caseSensitive: config.customPatternCaseSensitive)
+        }) else {
+            throw CheckpointError.invalidPatternMode
+        }
+        guard config.customPatternEnabled || config.preset == "all" || !catalog.isLoaded
+                || catalog.presetOptions(for: networks).contains(where: { $0.key == config.preset }) else {
+            throw CheckpointError.invalidSettings
+        }
+        if config.preset == "word", config.selectedWords.isEmpty {
+            throw CheckpointError.invalidSettings
+        }
+        if config.splitKeyEnabled {
+            let body = Create2Math.strip(config.splitKeyPublic)
+            let validKey = body.allSatisfy(\.isHexDigit)
+                && ((body.count == 66 && (body.hasPrefix("02") || body.hasPrefix("03")))
+                    || (body.count == 130 && body.hasPrefix("04")))
+            guard validKey, networks.isSubset(of: Self.splitKeyNetworks) else {
+                throw CheckpointError.invalidSplitKey
+            }
+        }
+
+        searchMode = .wallets
+        selectedNetworks = networks
+        selectedPreset = config.customPatternEnabled ? Self.customPresetKey : config.preset
+        customPatternText = config.customPattern
+        customPatternMode = customMode
+        customPatternCaseSensitive = config.customPatternCaseSensitive
+        selectedWords = Set(config.selectedWords)
+        customWords = config.customWords
+        splitKeyEnabled = config.splitKeyEnabled
+        splitKeyPublic = config.splitKeyPublic
+        workerCount = min(max(1, config.workerCount), maxWorkerCount)
+        useGPU = config.useGPU
+        gpuLoad = config.gpuLoad
+        bycatchEnabled = config.bycatchEnabled
+        language = importedLanguage
+        fakeMode = false
         foundItems = []
         bycatchItems = []
-        stats = nil
+        stats = StatsEvent(elapsedSeconds: checkpoint.progress.elapsedSeconds,
+                           totalChecked: checkpoint.progress.totalChecked, speed: 0,
+                           workersTotal: workerCount)
+        totalFoundCount = checkpoint.progress.foundCount
+        lastFoundTotalChecked = checkpoint.progress.totalChecked
         displaySpeed = 0
         speedHistory = []
         balancesBySeq = [:]
@@ -596,8 +682,45 @@ final class SessionViewModel {
         lastStopped = nil
         lastError = nil
         rarestGap = nil
+        pendingCheckpoint = checkpoint
+        saveSettings()
+    }
+
+    func discardImportedCheckpoint() {
+        guard phase == .idle else { return }
+        pendingCheckpoint = nil
+        stats = nil
         totalFoundCount = 0
         lastFoundTotalChecked = 0
+        saveSettings()
+    }
+
+    func start() {
+        guard phase == .idle, canStart else { return }
+        saveSettings()
+        let resumeProgress = pendingCheckpoint?.progress
+        foundItems = []
+        bycatchItems = []
+        if let resumeProgress {
+            stats = StatsEvent(elapsedSeconds: resumeProgress.elapsedSeconds,
+                               totalChecked: resumeProgress.totalChecked, speed: 0,
+                               workersTotal: workerCount)
+            totalFoundCount = resumeProgress.foundCount
+            lastFoundTotalChecked = resumeProgress.totalChecked
+        } else {
+            stats = nil
+            totalFoundCount = 0
+            lastFoundTotalChecked = 0
+        }
+        displaySpeed = 0
+        speedHistory = []
+        balancesBySeq = [:]
+        balanceLoading = []
+        balanceFailed = []
+        started = nil
+        lastStopped = nil
+        lastError = nil
+        rarestGap = nil
         DockBadge.set(nil)
         notifier.prepare()
         phase = .running
@@ -644,7 +767,8 @@ final class SessionViewModel {
             networks: networks, preset: preset, fakeFoundInterval: fake,
             workerCount: workerCount, customPattern: customPattern, language: language, words: words,
             splitKey: splitKeyEnabled ? splitKeyTrimmed : nil, useGPU: useGPU, gpuLoad: gpuLoad,
-            bycatch: bycatchEnabled && bycatchAvailable
+            bycatch: bycatchEnabled && bycatchAvailable,
+            progress: resumeProgress
         )
         consume(stream)
     }
@@ -683,6 +807,7 @@ final class SessionViewModel {
         switch event {
         case .started(let e):
             started = e
+            pendingCheckpoint = nil
         case .stats(let e):
             stats = e
             if phase == .running {

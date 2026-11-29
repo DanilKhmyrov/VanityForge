@@ -52,6 +52,7 @@ enum L: String {
     // MARK: StatsDashboardView
     case statSpeed
     case statChecked
+    case statFound
     case statTime
     case statWorkers
     case unitAddresses
@@ -324,6 +325,7 @@ enum L: String {
 
         .statSpeed: [.ru: "Скорость", .en: "Speed"],
         .statChecked: [.ru: "Проверено", .en: "Checked"],
+        .statFound: [.ru: "Найдено", .en: "Found"],
         .statTime: [.ru: "Время", .en: "Time"],
         .statWorkers: [.ru: "Воркеры", .en: "Workers"],
         .unitAddresses: [.ru: "адресов", .en: "addresses"],

@@ -41,8 +41,9 @@ final class PythonBridge {
     func start(networks: [String], preset: String, fakeFoundInterval: Double? = nil, workerCount: Int? = nil,
                customPattern: (text: String, mode: CustomPatternMode, caseSensitive: Bool)? = nil,
                language: AppLanguage = .ru, words: [String]? = nil, splitKey: String? = nil,
-               useGPU: Bool = true, gpuLoad: Int = 100, avatarSpec: String? = nil,
-               bycatch: Bool = false) -> AsyncStream<BridgeEvent> {
+               useGPU: Bool = true, gpuLoad: Int = 100,
+               avatarSpec: String? = nil, bycatch: Bool = false,
+               progress: SearchCheckpoint.Progress? = nil) -> AsyncStream<BridgeEvent> {
         var arguments = [networks.joined(separator: ","), preset, "--lang", language.rawValue,
                          "--engine", useGPU ? "auto" : "cpu"]
         if gpuLoad < 100 { arguments += ["--gpu-load", String(gpuLoad)] }
@@ -69,6 +70,11 @@ final class PythonBridge {
         }
         if bycatch {
             arguments += ["--bycatch"]
+        }
+        if let progress {
+            arguments += ["--resume-checked", String(progress.totalChecked),
+                          "--resume-found", String(progress.foundCount),
+                          "--resume-elapsed", String(progress.elapsedSeconds)]
         }
         return run(arguments: arguments, language: language)
     }

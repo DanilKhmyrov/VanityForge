@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 struct NetworkPresetPicker: View {
@@ -82,10 +83,31 @@ struct NetworkPresetPicker: View {
                     startPoint: .top, endPoint: .bottom
                 )
             )
+            .disabled(session.hasPendingCheckpoint)
 
             VStack(spacing: 12) {
                 LanguageSwitcher()
                 StartStopButton()
+                if session.phase == .paused && session.searchMode == .wallets && !session.fakeMode {
+                    checkpointNote(session.language == .ru
+                        ? "JSON хранит условия и счётчики, без приватных ключей. Продолжение начнётся с новых случайных кандидатов."
+                        : "JSON stores settings and counters, never private keys. Resume starts with fresh random candidates.")
+                } else if session.hasPendingCheckpoint {
+                    HStack(alignment: .top, spacing: 6) {
+                        checkpointNote(session.language == .ru
+                            ? "Контрольная точка загружена. Условия заблокированы до продолжения поиска."
+                            : "Checkpoint loaded. Settings are locked until this search resumes.")
+                        Button {
+                            session.discardImportedCheckpoint()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(session.language == .ru ? "Отменить импорт" : "Discard imported checkpoint")
+                    }
+                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 12)
@@ -103,6 +125,15 @@ struct NetworkPresetPicker: View {
             )
             .frame(width: 1)
         }
+    }
+
+    private func checkpointNote(_ message: String) -> some View {
+        Text(message)
+            .font(.system(size: 9))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity)
     }
 
     private var cardDivider: some View {
@@ -851,7 +882,7 @@ private struct SearchModeSwitcher: View {
         }
         .padding(3)
         .background(Capsule().fill(Color.white.opacity(0.04)).overlay(Capsule().strokeBorder(Color.white.opacity(0.07), lineWidth: 1)))
-        .disabled(session.isRunning)
+        .disabled(session.isRunning || session.hasPendingCheckpoint)
     }
 }
 
@@ -881,16 +912,49 @@ private struct LanguageSwitcher: View {
 
 private struct StartStopButton: View {
     @Environment(SessionViewModel.self) private var session
+    @State private var showingImporter = false
+    @State private var showingExporter = false
+    @State private var exportDocument: SearchCheckpointDocument?
+    @State private var checkpointError: String?
 
     var body: some View {
         // Пульс активен только пока движки действительно считают адреса.
-        if session.phase == .running {
-            TimelineView(.animation) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                button(pulse: sin(t * 2.8) * 0.5 + 0.5)
+        Group {
+            if session.phase == .running {
+                TimelineView(.animation) { timeline in
+                    let t = timeline.date.timeIntervalSinceReferenceDate
+                    button(pulse: sin(t * 2.8) * 0.5 + 0.5)
+                }
+            } else {
+                button(pulse: 0)
             }
-        } else {
-            button(pulse: 0)
+        }
+        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+            do {
+                let urls = try result.get()
+                guard let url = urls.first else { return }
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                let checkpoint = try SearchCheckpoint.decode(Data(contentsOf: url))
+                try session.importSearchCheckpoint(checkpoint)
+            } catch {
+                if (error as NSError).code != NSUserCancelledError {
+                    checkpointError = error.localizedDescription
+                }
+            }
+        }
+        .fileExporter(isPresented: $showingExporter, document: exportDocument, contentType: .json,
+                      defaultFilename: "VanityForge-Checkpoint") { result in
+            if case .failure(let error) = result, (error as NSError).code != NSUserCancelledError {
+                checkpointError = error.localizedDescription
+            }
+            exportDocument = nil
+        }
+        .alert(session.language == .ru ? "Контрольная точка" : "Search checkpoint",
+               isPresented: Binding(get: { checkpointError != nil }, set: { if !$0 { checkpointError = nil } })) {
+            Button(session.language == .ru ? "ОК" : "OK", role: .cancel) { checkpointError = nil }
+        } message: {
+            Text(checkpointError ?? "")
         }
     }
 
@@ -923,6 +987,39 @@ private struct StartStopButton: View {
             .buttonStyle(.plain)
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(primaryDisabled)
+
+            if session.phase == .idle {
+                Button { showingImporter = true } label: {
+                    Image(systemName: "square.and.arrow.down")
+                        .frame(width: 42, height: 46)
+                        .foregroundStyle(.white)
+                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help(session.language == .ru ? "Импортировать JSON" : "Import checkpoint JSON")
+                .accessibilityLabel(session.language == .ru ? "Импортировать JSON" : "Import checkpoint JSON")
+            }
+
+            if session.phase == .paused && session.searchMode == .wallets && !session.fakeMode {
+                Button {
+                    do {
+                        exportDocument = SearchCheckpointDocument(checkpoint: try session.makeSearchCheckpoint())
+                        showingExporter = true
+                    } catch {
+                        checkpointError = error.localizedDescription
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .frame(width: 42, height: 46)
+                        .foregroundStyle(.white)
+                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help(session.language == .ru ? "Экспортировать поиск в JSON" : "Export search checkpoint as JSON")
+                .accessibilityLabel(session.language == .ru ? "Экспортировать поиск в JSON" : "Export search checkpoint as JSON")
+            }
 
             if session.isRunning {
                 Button { session.stop() } label: {

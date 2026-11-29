@@ -712,7 +712,6 @@ def metal_eth_worker(binary_path: str, eth_targets: Optional[List[str]], trx_tar
                      preset_key: str, result_queue: "mp.Queue", stats_counter, stop_event,
                      gpu_limits: Tuple[str, ...] = (), split_key: Optional[str] = None,
                      avatar_spec: Optional[str] = None, with_bycatch: bool = False,
-                     avatar_spec: Optional[str] = None, with_bycatch: bool = False,
                      btc1_targets: Optional[List[str]] = None, btc_targets: Optional[List[str]] = None,
                      worker_control: Optional[WorkerControl] = None) -> None:
     """GPU-движок проверяет ETH и TRON на одних и тех же кандидатах: у обеих
@@ -782,7 +781,10 @@ def generate_vanity_json(networks: List[str], preset_key: str,
                           engine_pref: str = "auto",
                           gpu_limits: Tuple[str, ...] = (),
                           avatar_spec: Optional[str] = None,
-                          with_bycatch: bool = False) -> None:
+                          with_bycatch: bool = False,
+                          initial_checked: int = 0,
+                          initial_found: int = 0,
+                          initial_elapsed: float = 0.0) -> None:
     if avatar_spec:
         try:
             spec = avatar.AvatarSpec.parse(avatar_spec)
@@ -883,7 +885,7 @@ def generate_vanity_json(networks: List[str], preset_key: str,
     }
 
     result_queue: Queue = mp.Queue()
-    stats_counter = Value(ctypes.c_ulonglong, 0)
+    stats_counter = Value(ctypes.c_ulonglong, initial_checked)
 
     procs: List = []
     # «Эффективный» параллелизм для UI: у ethvanity это его потоки, а не один
@@ -958,13 +960,15 @@ def generate_vanity_json(networks: List[str], preset_key: str,
     def stats_loop() -> None:
         start_time = time.monotonic()
         # (время, счётчик) на момент старта — база для окна.
-        window: "deque[Tuple[float, int]]" = deque([(start_time, 0)], maxlen=SPEED_WINDOW_TICKS + 1)
+        window: "deque[Tuple[float, int]]" = deque(
+            [(start_time, initial_checked)], maxlen=SPEED_WINDOW_TICKS + 1
+        )
         was_paused = False
         while not stop_event.is_set():
             time.sleep(STATS_UPDATE_INTERVAL)
             now = time.monotonic()
             current = stats_counter.value
-            elapsed = worker_control.elapsed(start_time)
+            elapsed = initial_elapsed + worker_control.elapsed(start_time)
 
             paused = worker_control.is_paused
             if paused or was_paused:
@@ -992,7 +996,7 @@ def generate_vanity_json(networks: List[str], preset_key: str,
     stats_thread = threading.Thread(target=stats_loop, daemon=True)
     stats_thread.start()
 
-    found_count = 0
+    found_count = initial_found
     bycatch_count = 0
     detailed_emitted = 0
     throttled_notified = False
@@ -1054,7 +1058,7 @@ def generate_vanity_json(networks: List[str], preset_key: str,
                 p.terminate()
 
         total = stats_counter.value
-        elapsed = worker_control.elapsed(start_time)
+        elapsed = initial_elapsed + worker_control.elapsed(start_time)
         emit({
             "type": "stopped",
             "reason": "user_stop",
@@ -1551,10 +1555,26 @@ def main() -> None:
         avatar_spec = args[args.index("--avatar") + 1].strip() or None
 
     engine_pref = args[args.index("--engine") + 1] if "--engine" in args and args.index("--engine") + 1 < len(args) else "auto"
+    def resume_value(flag: str, default: int) -> int:
+        try:
+            return max(0, int(args[args.index(flag) + 1])) if flag in args else default
+        except (IndexError, ValueError):
+            return default
+
+    initial_checked = resume_value("--resume-checked", 0)
+    initial_found = resume_value("--resume-found", 0)
+    try:
+        initial_elapsed = max(0.0, float(args[args.index("--resume-elapsed") + 1])) \
+            if "--resume-elapsed" in args else 0.0
+        if not math.isfinite(initial_elapsed):
+            initial_elapsed = 0.0
+    except (IndexError, ValueError):
+        initial_elapsed = 0.0
     generate_vanity_json(networks, preset_key, fake_found_interval, worker_override, custom_pattern,
                           lang=lang, words=words_override, split_key=split_key, engine_pref=engine_pref,
                           gpu_limits=gpu_limit_args(args), avatar_spec=avatar_spec,
-                          with_bycatch="--bycatch" in args)
+                          with_bycatch="--bycatch" in args, initial_checked=initial_checked,
+                          initial_found=initial_found, initial_elapsed=initial_elapsed)
 
 
 if __name__ == "__main__":

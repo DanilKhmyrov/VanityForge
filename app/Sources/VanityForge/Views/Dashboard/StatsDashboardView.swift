@@ -10,7 +10,7 @@ struct StatsDashboardView: View {
             HStack(spacing: 12) {
                 StatTile(title: session.t(.statSpeed), value: speedText, unit: session.t(session.searchMode == .contracts ? .unitAttemptsPerSec : .unitAddrPerSec), icon: "bolt.fill", accent: accentColor)
                 StatTile(title: session.t(.statChecked), value: totalText, unit: session.t(.unitAddresses), icon: "magnifyingglass", accent: accentColor,
-                         footnote: session.foundItems.isEmpty ? nil : "\(session.t(.feedTitle)): \(session.foundItems.count)")
+                         footnote: session.cumulativeFoundCount == 0 ? nil : "\(session.t(.statFound)): \(session.cumulativeFoundCount)")
                 StatTile(title: session.t(.statTime), value: Format.elapsed(session.stats?.elapsedSeconds ?? 0), unit: nil, icon: "clock.fill", accent: accentColor)
                 ChanceTile(accent: accentColor)
             }
