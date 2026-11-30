@@ -138,7 +138,11 @@ private struct BycatchSection: View {
 
     private func chip(_ item: FoundEvent) -> some View {
         HStack(spacing: 7) {
-            BlockieView(address: item.address, size: 22)
+            if item.network == "eth" {
+                BlockieView(address: item.address, size: 22)
+            } else {
+                NetworkIcon(key: item.network, size: 22)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(chipAddress(item))
                     .font(.system(size: 11, design: .monospaced))
@@ -157,8 +161,9 @@ private struct BycatchSection: View {
     private func chipAddress(_ item: FoundEvent) -> String {
         guard let info = item.bycatch else { return Format.shortAddress(item.address) }
         let n = info.length
+        let lead = item.address.hasPrefix("0x") ? 2 : 0
         return info.position == "start"
-            ? "0x\(item.address.dropFirst(2).prefix(n))…\(item.address.suffix(4))"
+            ? "\(item.address.prefix(lead + n))…\(item.address.suffix(4))"
             : "\(item.address.prefix(6))…\(item.address.suffix(n))"
     }
 }

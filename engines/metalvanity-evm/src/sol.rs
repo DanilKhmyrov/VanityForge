@@ -8,6 +8,7 @@
 //! больше одной находки — ключи разных находок между собой никак не связаны.
 //!
 //!   metalvanity-evm --sol-target abc:xyz [--sol-target *sub | ?sub ...]
+//!                   [--bycatch-run R] [--bycatch-word слово ...]
 //!                   [--threads N] [--batch B] [--window 4..14] [--gpu-load ..] [--max-speed ..]
 //!
 //! Цель — «начало:конец» в base58 (конец до 10 символов), «*подстрока» или
@@ -272,9 +273,58 @@ impl SolContains {
     }
 }
 
+/// Побочный улов: серия от `run` одинаковых символов в начале или в конце либо
+/// слово (без учёта регистра) в начале или в конце адреса.
+#[derive(Default)]
+pub struct SolBycatch {
+    run: u32,
+    words: Vec<Vec<u8>>, // классы B58_FOLD_CLASSES
+}
+
+impl SolBycatch {
+    pub fn push_word(&mut self, raw: &str) {
+        let classes: Option<Vec<u8>> = raw
+            .chars()
+            .map(|c| c.to_lowercase().next().and_then(|l| B58_FOLD_CLASSES.find(l)).map(|i| i as u8))
+            .collect();
+        match classes {
+            Some(d) if !d.is_empty() && d.len() <= SOL_LEN => self.words.push(d),
+            _ => fail("solana bycatch word must be 1..44 base58 characters"),
+        }
+    }
+
+    fn words(&self) -> Vec<u32> {
+        let mut out = vec![self.run, self.words.len() as u32];
+        for item in &self.words {
+            let mut w = [0u32; CONTAINS_WORDS];
+            w[0] = item.len() as u32;
+            for (j, &v) in item.iter().enumerate() {
+                w[1 + j / 4] |= (v as u32) << (8 * (j % 4));
+            }
+            out.extend(w);
+        }
+        out
+    }
+
+    fn matches(&self, address: &str) -> bool {
+        let b = address.as_bytes();
+        let start = b.iter().take_while(|&&c| c == b[0]).count() as u32;
+        let end = b.iter().rev().take_while(|&&c| c == b[b.len() - 1]).count() as u32;
+        if self.run > 0 && (start >= self.run || end >= self.run) {
+            return true;
+        }
+        let lower = address.to_lowercase();
+        self.words.iter().any(|d| {
+            let needle: String = d.iter().map(|&x| B58_FOLD_CLASSES.as_bytes()[x as usize] as char).collect();
+            lower.starts_with(&needle) || lower.ends_with(&needle)
+        })
+    }
+}
+
 struct Search {
     targets: Vec<SolTarget>,
     contains: SolContains,
+    bycatch: SolBycatch,
 }
 
 impl Search {
@@ -289,6 +339,7 @@ struct Hit {
     thread: u32,
     index: u32,
     public: [u8; 32],
+    bycatch: bool,
 }
 
 type Seeds = Vec<[u8; 32]>;
@@ -305,7 +356,8 @@ struct Gpu {
 }
 
 impl Gpu {
-    fn new(threads: u32, batch: u32, capacity: u32, wbits: u32, records: &[[u32; TARGET_WORDS]], contains: &SolContains) -> Gpu {
+    fn new(threads: u32, batch: u32, capacity: u32, wbits: u32, records: &[[u32; TARGET_WORDS]], contains: &SolContains,
+           bycatch: &SolBycatch) -> Gpu {
         let device = Device::system_default().unwrap_or_else(|| fail("no Metal device"));
         let library = device
             .new_library_with_source(&format!("#define WBITS {wbits}\n{KERNEL}"), &CompileOptions::new())
@@ -320,6 +372,7 @@ impl Gpu {
             cfg.extend(r);
         }
         cfg.extend(contains.words());
+        cfg.extend(bycatch.words());
         let slots = (0..2)
             .map(|_| {
                 (device.new_buffer(threads as u64 * 32, shared), device.new_buffer(4, shared),
@@ -378,7 +431,7 @@ impl Gpu {
                 for i in 0..8 {
                     public[4 * i..4 * i + 4].copy_from_slice(&w[2 + i].to_le_bytes());
                 }
-                Hit { thread: w[0], index: w[1], public }
+                Hit { thread: w[0], index: w[1], public, bycatch: w[10] == 1 }
             })
             .collect()
     }
@@ -415,12 +468,12 @@ fn records_of(targets: &[SolTarget]) -> Vec<[u32; TARGET_WORDS]> {
 pub fn self_test() {
     let (threads, batch) = (512u32, 32u32);
     let capacity = threads * batch;
-    for wbits in [4u32, 7, 8, 11] {
+    for wbits in [4u32, 8, 11, DEFAULT_WINDOW] {
         // Всё подряд: диапазон на всю ширину — каждый кандидат должен прийти и сойтись с dalek.
         let mut everything = [0u32; TARGET_WORDS];
         everything[0] = 1;
         everything[10..18].copy_from_slice(&[u32::MAX; 8]);
-        let gpu = Gpu::new(threads, batch, capacity, wbits, &[everything], &SolContains::default());
+        let gpu = Gpu::new(threads, batch, capacity, wbits, &[everything], &SolContains::default(), &SolBycatch::default());
         let (command, seeds) = gpu.submit(0);
         let hits = gpu.collect(0, &command);
         if hits.len() != capacity as usize {
@@ -439,28 +492,37 @@ pub fn self_test() {
         c
     };
     let targets = |list: &[&str]| list.iter().map(|s| SolTarget::parse(s)).collect::<Vec<_>>();
+    let plain = |targets: Vec<SolTarget>, contains: SolContains| Search { targets, contains, bycatch: SolBycatch::default() };
+    let mut caught = SolBycatch { run: 2, words: Vec::new() };
+    caught.push_word("a");
+    caught.push_word("Zx");
     let cases: Vec<(&str, Search)> = vec![
         // «x» бывает только у 43-символьных адресов, «2» — у обеих длин.
-        ("sol prefix", Search { targets: targets(&["A:", "x:", "2:", "Bc:"]), contains: SolContains::default() }),
-        ("sol suffix", Search { targets: targets(&[":z", ":11", ":Ab", "9:k"]), contains: SolContains::default() }),
-        ("sol contains", Search { targets: Vec::new(), contains: contains(&["abc", "Zz", "1"], &[]) }),
-        ("sol contains, any case", Search { targets: Vec::new(), contains: contains(&[], &["aBc", "so"]) }),
+        ("sol prefix", plain(targets(&["A:", "x:", "2:", "Bc:"]), SolContains::default())),
+        ("sol suffix", plain(targets(&[":z", ":11", ":Ab", "9:k"]), SolContains::default())),
+        ("sol contains", plain(Vec::new(), contains(&["abc", "Zz", "1"], &[]))),
+        ("sol contains, any case", plain(Vec::new(), contains(&[], &["aBc", "so"]))),
+        // Улов вместе с целью: цель важнее, остальное — улов.
+        ("sol bycatch", Search { targets: targets(&["B:"]), contains: SolContains::default(), bycatch: caught }),
     ];
     for (name, search) in &cases {
-        let gpu = Gpu::new(threads, batch, capacity, 8, &records_of(&search.targets), &search.contains);
+        let gpu = Gpu::new(threads, batch, capacity, DEFAULT_WINDOW, &records_of(&search.targets), &search.contains, &search.bycatch);
         for run in 0..2 {
             let (command, seeds) = gpu.submit(0);
-            let mut found: Vec<String> = gpu
-                .collect(0, &command)
-                .iter()
-                .map(|hit| verify(&seeds, hit).1)
-                .filter(|a| search.matches(a))
-                .collect();
+            let mut found: Vec<String> = Vec::new();
+            for hit in gpu.collect(0, &command) {
+                let address = verify(&seeds, &hit).1;
+                let exact = search.matches(&address);
+                if hit.bycatch == exact || (hit.bycatch && !search.bycatch.matches(&address)) {
+                    fail(&format!("{name}: GPU marked {address} as bycatch={}", hit.bycatch));
+                }
+                found.push(address);
+            }
             let mut expected: Vec<String> = Vec::new();
             for t in 0..threads {
                 for i in 0..batch {
                     let address = b58_encode(&public_of(&candidate_seed(&seeds, t, i)));
-                    if search.matches(&address) {
+                    if search.matches(&address) || search.bycatch.matches(&address) {
                         expected.push(address);
                     }
                 }
@@ -477,7 +539,11 @@ pub fn self_test() {
 
 pub fn main(args: &[String]) -> ! {
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
-    let mut search = Search { targets: Vec::new(), contains: SolContains::default() };
+    let mut search = Search { targets: Vec::new(), contains: SolContains::default(), bycatch: SolBycatch::default() };
+    search.bycatch.run = value_of("--bycatch-run").and_then(|v| v.parse().ok()).unwrap_or(0u32).min(SOL_LEN as u32);
+    for w in args.windows(2).filter(|w| w[0] == "--bycatch-word") {
+        search.bycatch.push_word(&w[1]);
+    }
     for w in args.windows(2).filter(|w| w[0] == "--sol-target") {
         if let Some(needle) = w[1].strip_prefix('*') {
             search.contains.push_exact(needle);
@@ -499,7 +565,7 @@ pub fn main(args: &[String]) -> ! {
         max_speed: value_of("--max-speed").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0).max(0.0),
     };
 
-    let gpu = Gpu::new(threads, batch, 1024, wbits, &records, &search.contains);
+    let gpu = Gpu::new(threads, batch, 1024, wbits, &records, &search.contains, &search.bycatch);
     let per_run = threads as u64 * batch as u64;
     let report = |hits: Vec<Hit>, seeds: &Seeds| {
         // Не больше одной находки на поток за запуск: seed'ы внутри группы связаны.
@@ -509,9 +575,14 @@ pub fn main(args: &[String]) -> ! {
                 continue;
             }
             let (seed, address) = verify(seeds, &hit);
-            if search.matches(&address) {
-                println!("{{\"type\":\"found\",\"network\":\"sol\",\"address\":\"{address}\",\"private_key\":\"{}\"}}", hex(&seed));
-            }
+            let kind = if search.matches(&address) {
+                ""
+            } else if search.bycatch.matches(&address) {
+                ",\"bycatch\":true"
+            } else {
+                continue;
+            };
+            println!("{{\"type\":\"found\",\"network\":\"sol\",\"address\":\"{address}\",\"private_key\":\"{}\"{kind}}}", hex(&seed));
         }
     };
 

@@ -40,6 +40,10 @@ struct NetworkPresetPicker: View {
 
                         section(session.t(.sectionSettings)) {
                             settingsCard {
+                                if session.tonSubwalletAvailable {
+                                    TonSubwalletControl()
+                                    cardDivider
+                                }
                                 SplitKeyControl()
                                 cardDivider
                                 GPUToggle(hint: session.t(.useGPUHintWallets), cpuFallback: !session.willUseGPU && !session.fakeMode)
@@ -820,6 +824,70 @@ private struct SplitKeyControl: View {
         }
         .disabled(session.isRunning)
         .animation(.easeOut(duration: 0.18), value: session.splitKeyEnabled)
+    }
+}
+
+/// TON: красивый адрес для уже существующего кошелька (перебор номера подкошелька).
+private struct TonSubwalletControl: View {
+    @Environment(SessionViewModel.self) private var session
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: Binding(get: { session.tonSubwalletEnabled }, set: { session.tonSubwalletEnabled = $0 })) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(session.t(.tonSubTitle)).font(.system(size: 12, weight: .medium))
+                    Text(session.t(.tonSubSubtitle)).font(.system(size: 10)).foregroundStyle(.tertiary)
+                }
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+
+            if session.tonSubwalletEnabled {
+                TextField(session.t(.tonSubPlaceholder), text: Binding(
+                    get: { session.tonSubwalletKey },
+                    set: { session.tonSubwalletKey = $0; session.saveCreate2Settings() }
+                ))
+                .textFieldStyle(.plain)
+                .font(.system(size: 11, design: .monospaced))
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.05)))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(session.tonSubwalletKeyTrimmed.isEmpty || session.tonSubwalletKeyValid
+                                      ? Color.white.opacity(0.1) : Color.orange.opacity(0.7), lineWidth: 1)
+                )
+
+                Text(session.t(.tonSubHint))
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !session.tonSubwalletKeyTrimmed.isEmpty && !session.tonSubwalletKeyValid {
+                    warning(session.t(.tonSubInvalidKey))
+                }
+                if !session.isCustomPreset {
+                    warning(session.t(.tonSubNeedsCustom))
+                } else if let expected = session.tonSubwalletExpectedFinds {
+                    if expected < 0.5 {
+                        warning(session.t(.tonSubNone))
+                    } else {
+                        Label(session.t(.tonSubExpected).replacingOccurrences(of: "{n}", with: Format.compact(expected, session.language)),
+                              systemImage: "number")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .disabled(session.isRunning)
+        .animation(.easeOut(duration: 0.18), value: session.tonSubwalletEnabled)
+    }
+
+    private func warning(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .font(.system(size: 10))
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 

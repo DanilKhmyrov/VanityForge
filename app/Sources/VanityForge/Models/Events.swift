@@ -80,11 +80,15 @@ struct FoundEvent: Codable, Hashable, Identifiable {
     let clientPubkey: String?
     /// Побочный улов: адрес не по условию, но красив сам по себе (bycatch.py).
     let bycatch: BycatchInfo?
+    /// Подкошелёк TON: номер (subwallet_id) и ключ владельца — приватного ключа нет.
+    let walletId: Int?
+    let ownerPubkey: String?
 
     var id: Int { seq }
     var isContract: Bool { salt != nil }
     var isSplitKey: Bool { tweak != nil }
     var isBycatch: Bool { bycatch != nil }
+    var isTonSubwallet: Bool { walletId != nil }
 
     enum CodingKeys: String, CodingKey {
         case seq
@@ -108,6 +112,8 @@ struct FoundEvent: Codable, Hashable, Identifiable {
         case tweak
         case clientPubkey = "client_pubkey"
         case bycatch
+        case walletId = "wallet_id"
+        case ownerPubkey = "owner_pubkey"
     }
 }
 

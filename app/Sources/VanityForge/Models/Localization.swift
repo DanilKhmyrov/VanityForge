@@ -153,6 +153,8 @@ enum L: String {
     case create3CallerMissing
     case sectionKind
     case splitKeyTitle
+    case tonSubTitle, tonSubSubtitle, tonSubPlaceholder, tonSubHint, tonSubNeedsCustom, tonSubInvalidKey
+    case tonSubExpected, tonSubNone, tonSubWalletId, tonSubCardNote
     case splitKeySubtitle
     case splitKeyPlaceholder
     case splitKeyHint
@@ -166,6 +168,7 @@ enum L: String {
     case cpuOnlyHelp
     case patternBadChars
     case patternTronStart
+    case patternTonStart, patternBtc1Start
     case patternTryIgnoreCase
     case alphabetHex
     case alphabetBase58
@@ -407,6 +410,16 @@ enum L: String {
         .create3KindHint: [.ru: "Адрес не зависит от кода: намайнил один раз — развернуть можно любой контракт через CreateX.deployCreate3.", .en: "The address doesn't depend on the code: mine once, deploy any contract later via CreateX.deployCreate3."],
         .create3CallerMissing: [.ru: "Без кошелька salt сможет использовать кто угодно — и положить на адрес свой код", .en: "Without a wallet anyone can use the salt — and put their own code at the address"],
         .splitKeyTitle: [.ru: "Для заказчика (split-key)", .en: "For a client (split-key)"],
+        .tonSubTitle: [.ru: "Подкошелёк моего кошелька", .en: "Subwallet of my wallet"],
+        .tonSubSubtitle: [.ru: "Тот же ключ и сид-фраза — меняется только номер подкошелька", .en: "Same key and seed phrase — only the subwallet number changes"],
+        .tonSubPlaceholder: [.ru: "Публичный ключ (64 hex) или адрес кошелька", .en: "Public key (64 hex) or wallet address"],
+        .tonSubHint: [.ru: "Кошелёк v4r2. Видеокарта перебирает все 4,29 млрд номеров примерно за минуту. По адресу ключ берётся из tonapi.io — кошелёк должен быть уже развёрнут.", .en: "Wallet v4r2. The GPU goes through all 4.29 billion numbers in about a minute. For an address the key is fetched from tonapi.io, so the wallet must already be deployed."],
+        .tonSubNeedsCustom: [.ru: "Подкошелёк ищется только по своему паттерну — выберите «Свой паттерн»", .en: "Subwallets are searched by a custom pattern only — pick \"Custom pattern\""],
+        .tonSubInvalidKey: [.ru: "Нужен публичный ключ (64 hex-символа) или адрес TON", .en: "Needs a public key (64 hex characters) or a TON address"],
+        .tonSubExpected: [.ru: "Среди всех подкошельков таких адресов ≈ {n}; покажем первые 20", .en: "About {n} such addresses among all subwallets; the first 20 are shown"],
+        .tonSubNone: [.ru: "Скорее всего, среди 4,29 млрд подкошельков такого нет — сократите шаблон", .en: "Most likely none of the 4.29 billion subwallets has it — shorten the pattern"],
+        .tonSubWalletId: [.ru: "Подкошелёк №", .en: "Subwallet #"],
+        .tonSubCardNote: [.ru: "Ключ и сид-фраза — прежние: откройте кошелёк v4r2 с этим номером подкошелька (subwallet_id).", .en: "The key and seed phrase stay the same: open a v4r2 wallet with this subwallet_id."],
         .splitKeySubtitle: [.ru: "ключ адреса узнает только он", .en: "only they will know the key"],
         .splitKeyPlaceholder: [.ru: "публичный ключ заказчика 02… / 03… / 04…", .en: "client's public key 02… / 03… / 04…"],
         .splitKeyHint: [.ru: "Заказчик создаёт ключ у себя (python3 python/splitkey.py new) и присылает только публичный. Вы находите добавку k, он сам собирает приватный ключ: python3 python/splitkey.py combine <его ключ> <k>.", .en: "The client creates a key locally (python3 python/splitkey.py new) and sends only the public key. You find the tweak k; they build the private key themselves: python3 python/splitkey.py combine <their key> <k>."],
@@ -440,6 +453,8 @@ enum L: String {
         .cpuOnlyChip: [.ru: "на процессоре", .en: "on the CPU"],
         .cpuOnlyHelp: [.ru: "Видеокарта включена, но это условие она не умеет — считает процессор", .en: "The GPU is on, but it can't do this condition — the CPU is searching"],
         .patternBadChars: [.ru: "Символов {chars} нет в адресах {network}", .en: "Addresses on {network} never contain {chars}"],
+        .patternTonStart: [.ru: "Адреса TON так не начинаются: первый символ после UQ/EQ — только A, B, C или D", .en: "TON addresses never start like this: the first character after UQ/EQ is only A, B, C or D"],
+        .patternBtc1Start: [.ru: "Адреса Bitcoin 1… начинаются с «1» — добавьте её в начало шаблона", .en: "Bitcoin 1… addresses start with \"1\" — add it to the start of the pattern"],
         .patternTronStart: [.ru: "Адреса TRON так не начинаются: после T идут только 9, A–H, J–N, P–Z", .en: "TRON addresses never start like this: after T come only 9, A–H, J–N, P–Z"],
         .patternTryIgnoreCase: [.ru: "— снимите «Учитывать регистр», и совпадение станет возможным.", .en: "— turn off \"Case sensitive\" and a match becomes possible."],
         .alphabetHex: [.ru: "(там только 0–9 и a–f)", .en: "(only 0–9 and a–f)"],
@@ -452,7 +467,7 @@ enum L: String {
         .unitAttemptsPerSec: [.ru: "попыток/с", .en: "tries/s"],
         .bycatchTitle: [.ru: "Попалось по пути", .en: "Caught along the way"],
         .bycatchToggle: [.ru: "Побочный улов", .en: "Bycatch"],
-        .bycatchToggleHint: [.ru: "Видеокарта заодно ловит адреса, которые не подходят под условие, но красивы сами по себе: 9+ одинаковых символов на краю или слово вроде deadc0ffee. Скорость не падает.", .en: "The GPU also catches addresses that miss the condition but are pretty on their own: 9+ identical characters at an edge or a word like deadc0ffee. No speed cost."],
+        .bycatchToggleHint: [.ru: "Видеокарта заодно ловит адреса, которые не подходят под условие, но красивы сами по себе: у EVM — 9+ одинаковых символов на краю или слово вроде deadc0ffee (скорость не падает), у Solana — 6+ одинаковых или слово вроде solana, phantom (−13% скорости).", .en: "The GPU also catches addresses that miss the condition but are pretty on their own: for EVM 9+ identical characters at an edge or a word like deadc0ffee (no speed cost), for Solana 6+ identical characters or a word like solana, phantom (−13% speed)."],
         .bycatchCount: [.ru: "улов: ", .en: "bycatch: "],
         .bycatchCPUNote: [.ru: "Только на видеокарте", .en: "GPU only"],
         .modeAvatar: [.ru: "Аватарка", .en: "Avatar"],

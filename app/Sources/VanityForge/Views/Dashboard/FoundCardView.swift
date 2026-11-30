@@ -44,7 +44,13 @@ struct FoundCardView: View {
                     addressRow
                     if let checksum = event.checksumAddress, checksum != event.address { checksumRow(checksum) }
                     if event.network == "eth" { balanceRow }
-                    if event.isSplitKey { splitKeyRows } else { privateKeyRow }
+                    if event.isSplitKey {
+                        splitKeyRows
+                    } else if event.isTonSubwallet {
+                        tonSubwalletRows
+                    } else {
+                        privateKeyRow
+                    }
                 }
                 actionBar
             }
@@ -222,6 +228,26 @@ struct FoundCardView: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 7)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.18)))
+    }
+
+    // MARK: - Подкошелёк TON
+
+    @ViewBuilder
+    private var tonSubwalletRows: some View {
+        if let walletId = event.walletId {
+            HStack(spacing: 8) {
+                label(session.t(.tonSubWalletId))
+                Text(String(walletId))
+                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                    .textSelection(.enabled)
+                Spacer(minLength: 4)
+                CopyButton(copied: $saltCopied) { copy(String(walletId)) }
+            }
+            Text(session.t(.tonSubCardNote))
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     // MARK: - Split-key
@@ -403,6 +429,9 @@ struct FoundCardView: View {
         var lines = ["Network:     \(event.networkFull)", "Address:     \(event.checksumAddress ?? event.address)"]
         if event.isSplitKey {
             lines.append("Tweak (k):   \(event.tweak ?? "")")
+        } else if let walletId = event.walletId {
+            lines.append("Subwallet:   \(walletId) (wallet v4r2, subwallet_id)")
+            if let owner = event.ownerPubkey { lines.append("Public key:  \(owner)") }
         } else {
             lines.append("Private key: \(event.privateKey)")
         }
@@ -474,6 +503,8 @@ struct FoundCardView: View {
         if let bycatch = event.bycatch { words.append(bycatch.text.lowercased()) }
         if isJazziconFind, let prefix = session.jazziconPrefix { words.append(prefix) }
         if event.matched.contains("deadprefixsuffix") { words.append("dead") }
+        if event.matched.contains("pump") { words.append("pump") }
+        if event.matched.contains("solana") { words.append("solana") }
         if event.matched.contains(SessionViewModel.customPresetKey) {
             let pattern = session.customPatternText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if !pattern.isEmpty {

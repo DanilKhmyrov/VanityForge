@@ -41,6 +41,8 @@
 //!
 //! Solana (ed25519) — отдельный режим со своим ядром, см. sol.rs:
 //!   metalvanity-evm --sol-target abc:xyz [--sol-target *sub | ?sub ...]
+//! TON — подкошелёк существующего ключа, см. ton.rs:
+//!   metalvanity-evm --ton-subwallet <ключ> --pattern abc [--mode prefix|suffix|contains]
 //!
 //! Вывод — построчный JSON, как у ethvanity:
 //!   {"type":"found","network":"eth","address":"0x...","private_key":"..."}
@@ -59,6 +61,7 @@ use std::time::{Duration, Instant};
 use tiny_keccak::{Hasher, Keccak};
 
 mod sol;
+mod ton;
 
 const KERNEL: &str = include_str!("kernel.metal");
 const RESEED_SECS: u64 = 30;
@@ -1004,6 +1007,7 @@ fn self_test() -> ! {
         }
     }
     sol::self_test();
+    ton::self_test();
     std::process::exit(0);
 }
 
@@ -1012,6 +1016,13 @@ fn main() {
     if args.iter().any(|a| a == "--self-test-sol") {
         sol::self_test();
         std::process::exit(0);
+    }
+    if args.iter().any(|a| a == "--self-test-ton") {
+        ton::self_test();
+        std::process::exit(0);
+    }
+    if args.iter().any(|a| a == "--ton-subwallet") {
+        ton::main(&args);
     }
     if args.iter().any(|a| a == "--self-test") {
         self_test();

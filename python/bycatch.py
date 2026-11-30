@@ -12,6 +12,8 @@ t → 7, g → 9, z → 2 (deadc0ffee, 5ca1ab1e…). Не короче 9 сим�
 """
 from typing import Dict, List, Optional
 
+# ---- EVM ----
+
 MIN_RUN = 9
 MIN_WORD = 9
 
@@ -96,3 +98,60 @@ def describe(info: dict, lang: str = "ru") -> str:
         return (f"{n} × «{ch}» {where_en}" if lang == "en" else f"{n} × «{ch}» {where_ru}")
     word = info["word"] if info["word"] != info["text"] else info["text"]
     return (f"«{word}» {where_en}" if lang == "en" else f"«{word}» {where_ru}")
+
+
+# ---- Solana ----
+# Адрес — base58, улов ловит ядро Solana (sol.metal) тем же флагами. Серия от 6
+# одинаковых символов на краю попадается при ~6 млн адресов/с примерно раз в
+# минуту; слова — без учёта регистра, только те, что встречаются не чаще
+# ~15 раз в час (degen или wagmi сыпались бы сотнями).
+
+SOL_MIN_RUN = 6
+SOL_WORDS = (
+    "solana", "phantom", "solflare", "backpack", "jupiter", "raydium", "metaplex",
+    "bitcoin", "satoshi", "ethereum", "airdrop", "diamond", "mainnet", "hodler",
+    "memecoin", "moonshot", "pumppump", "bonkbonk",
+)
+_B58 = set("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
+
+
+def sol_engine_args(run: int = SOL_MIN_RUN) -> List[str]:
+    args = ["--bycatch-run", str(run)]
+    for word in SOL_WORDS:
+        args += ["--bycatch-word", word]
+    return args
+
+
+def _spellings(word: str) -> int:
+    count = 1
+    for c in word:
+        count *= len({x for x in (c.lower(), c.upper()) if x in _B58})
+    return count
+
+
+def classify_sol(address: str, min_run: int = SOL_MIN_RUN) -> Optional[dict]:
+    """Чем красив адрес Solana, или None: серия на краю (58^(n−1)) или слово без
+    учёта регистра в начале либо в конце (58^n / число написаний)."""
+    if not 32 <= len(address) <= 44 or not set(address) <= _B58:
+        return None
+    options = []
+    for where, from_end in (("start", False), ("end", True)):
+        run = _run(address, from_end)
+        if run >= min_run:
+            text = address[-run:] if from_end else address[:run]
+            options.append({"kind": "run", "where": where, "text": text, "word": None, "length": run,
+                            "rarity_1_in": 58 ** (run - 1)})
+    lower = address.lower()
+    for word in SOL_WORDS:
+        for where, hit in (("start", lower.startswith(word)), ("end", lower.endswith(word))):
+            if hit:
+                text = address[:len(word)] if where == "start" else address[-len(word):]
+                options.append({"kind": "word", "where": where, "text": text, "word": word,
+                                "length": len(word), "rarity_1_in": 58 ** len(word) // _spellings(word)})
+    if not options:
+        return None
+    return max(options, key=lambda o: o["rarity_1_in"])
+
+
+def classify_for(network: str, address: str) -> Optional[dict]:
+    return classify_sol(address) if network == "sol" else classify(address)

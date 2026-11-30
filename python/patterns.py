@@ -261,6 +261,39 @@ PRESET_DESC_EN = {
     "prefix5": "EQ+5 same chars",
     "pairs8": "8+ double pairs",
     "repeat2x4": "Repeating 2x4 pattern",
+    "edge6": "6 same chars at the start or end",
+    "edge7": "7 same chars at the start or end",
+    "edge8": "8 same chars at the start or end",
+    "pump": "Ends with \"pump\", like pump.fun tokens",
+    "solana": "Starts with \"solana\", any case",
+}
+
+def same_at_edge(addr: str, n: int) -> bool:
+    """n одинаковых символов в начале или в конце (без префикса сети)."""
+    return has_same_prefix(addr, n) or has_same_suffix(addr, n)
+
+
+# Свои пресеты Solana и Bitcoin: «10 одинаковых» у них на видеокарте — это годы
+# (Solana — ~6 млн/с, base58) и неделя (bc1q…), поэтому добавлены условия,
+# которые находятся за минуты.
+PRESETS_SOL = {
+    **{k: v for k, v in PRESETS_STANDARD.items() if k != "all"},
+    "edge6": ("6 одинаковых в начале или в конце", lambda a: same_at_edge(a, 6)),
+    "pump": ("Конец «pump», как у токенов pump.fun", lambda a: a.endswith("pump")),
+    "solana": ("Начало «solana» в любом регистре", lambda a: a.lower().startswith("solana")),
+    "all": PRESETS_STANDARD["all"],
+}
+
+PRESETS_BTC = {
+    **{k: v for k, v in PRESETS_STANDARD.items() if k != "all"},
+    "edge8": ("8 одинаковых в начале или в конце", lambda a: same_at_edge(a, 8)),
+    "all": PRESETS_STANDARD["all"],
+}
+
+_PRESETS_BTC1_BASE = {
+    **{k: v for k, v in PRESETS_STANDARD.items() if k != "all"},
+    "edge7": ("7 одинаковых в начале или в конце", lambda a: same_at_edge(a, 7)),
+    "all": PRESETS_STANDARD["all"],
 }
 
 # Bitcoin 1… — те же условия, но после ведущей «1» (она есть у каждого адреса,
@@ -268,15 +301,15 @@ PRESET_DESC_EN = {
 # снимать «1» в _body нельзя, адреса Solana тоже бывают на 1.
 PRESETS_BTC_LEGACY = {
     key: (desc, (lambda pred: (lambda a: pred(a[1:]) if a.startswith("1") else False))(pred))
-    for key, (desc, pred) in PRESETS_STANDARD.items()
+    for key, (desc, pred) in _PRESETS_BTC1_BASE.items()
 }
 
 NETWORK_PRESETS = {
-    "sol": PRESETS_STANDARD,
+    "sol": PRESETS_SOL,
     "eth": PRESETS_STANDARD,
     "trx": PRESETS_STANDARD,
     "ton": PRESETS_TON,
-    "btc": PRESETS_STANDARD,
+    "btc": PRESETS_BTC,
     "btc1": PRESETS_BTC_LEGACY,
 }
 

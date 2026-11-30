@@ -59,6 +59,9 @@ BYCATCH_SEQ_BASE = 1_000_000
 # префикс и т.п.), которые иначе заваливают диск и UI тысячами находок в
 # секунду. found_count при этом продолжает расти точно, просто без деталей.
 MAX_DETAILED_FINDS = 300
+# Подкошельки TON: у одного ключа под шаблон подходят сотни номеров, а нужен
+# один — показываем первые, остальные только считаем (в stopped — сколько всего).
+MAX_TONSUB_FINDS = 20
 
 
 def emit(obj: dict) -> None:
@@ -279,12 +282,13 @@ def build_split_event(seq: int, network_name: str, address: str, tweak: str,
     }
 
 
-def build_bycatch_event(seq: int, address: str, private_key: str, info: dict, lang: str = "ru") -> dict:
+def build_bycatch_event(seq: int, address: str, private_key: str, info: dict, lang: str = "ru",
+                        network: str = "eth") -> dict:
     """Побочный улов: адрес не подходит под цель, но красив сам по себе."""
     desc = bycatch.describe(info, lang)
-    filepath = save_result("eth", address, private_key, [BYCATCH_KEY], desc)
+    filepath = save_result(network, address, private_key, [BYCATCH_KEY], desc)
     checksum = None
-    if core._TO_CHECKSUM:
+    if network == "eth" and core._TO_CHECKSUM:
         try:
             checksum = core._TO_CHECKSUM(address)
         except Exception:
@@ -292,8 +296,8 @@ def build_bycatch_event(seq: int, address: str, private_key: str, info: dict, la
     return {
         "type": "found",
         "seq": seq,
-        "network": "eth",
-        "network_full": NETWORKS["eth"].name(),
+        "network": network,
+        "network_full": NETWORKS[network].name(),
         "address": address,
         "checksum_address": checksum if checksum != address else None,
         "private_key": private_key,
@@ -437,7 +441,7 @@ def _pump_eth_engine(cmd: List[str], preset_key: str, result_queue: "mp.Queue", 
             if network in btc.NETWORKS and not split_key:
                 private_key = btc.wif(bytes.fromhex(private_key))
             if payload.get("bycatch"):
-                info = bycatch.classify(address)
+                info = bycatch.classify_for(network, address)
                 if info:
                     result_queue.put((network, address, private_key, [BYCATCH_KEY], info))
                 continue
@@ -553,6 +557,7 @@ def tron_targets(preset_key: str, custom_pattern: Optional[Tuple[str, str, bool]
             "suffix10": [f":{c * 10}" for c in alphabet],
             "word": [f"1{w}:" for w in words if len(w) <= 33] + [f":{w}" for w in words],
             "deadprefixsuffix": ["1dead:dead"],
+            "edge7": [f"1{c * 7}:" for c in alphabet] + [f":{c * 7}" for c in alphabet],
         }
     else:
         by_preset = {
@@ -562,7 +567,7 @@ def tron_targets(preset_key: str, custom_pattern: Optional[Tuple[str, str, bool]
             "deadprefixsuffix": [],  # адрес TRON начинается с T — «dead» в начале невозможен
         }
     if preset_key == "all":
-        targets = sorted({t for group in by_preset.values() for t in group})
+        targets = _prune_targets([t for group in by_preset.values() for t in group])
     else:
         targets = by_preset.get(preset_key) or []
     return targets if 0 < len(targets) <= MAX_ENGINE_TARGETS else None
@@ -593,12 +598,28 @@ def bech32_targets(preset_key: str, custom_pattern: Optional[Tuple[str, str, boo
         "suffix10": [f":{c * 10}" for c in btc.BECH32_CHARS],
         "word": [f"{w}:" for w in words if len(w) <= 32] + [f":{w}" for w in words if len(w) <= 38],
         "deadprefixsuffix": ["dead:"],
+        "edge8": [f"{c * 8}:" for c in btc.BECH32_CHARS] + [f":{c * 8}" for c in btc.BECH32_CHARS],
     }
     if preset_key == "all":
-        targets = sorted({t for group in by_preset.values() for t in group})
+        targets = _prune_targets([t for group in by_preset.values() for t in group])
     else:
         targets = by_preset.get(preset_key) or []
     return targets if 0 < len(targets) <= MAX_ENGINE_TARGETS else None
+
+
+def _prune_targets(targets: List[str]) -> List[str]:
+    """Убирает цели «начало:конец», которые покрыты более общими: «aaaaaa:»
+    покрывает «aaaaaaaaaa:», «:pump» — «abc:pump». Нужно для «любого условия»,
+    иначе целей больше, чем принимает движок."""
+    pairs = [(t, *t.split(":", 1)) for t in targets if ":" in t and t[:1] not in "*?"]
+    out = []
+    for t in sorted(set(targets)):
+        if ":" in t and t[:1] not in "*?":
+            pre, suf = t.split(":", 1)
+            if any(o != t and pre.startswith(op) and suf.endswith(os_) for o, op, os_ in pairs):
+                continue
+        out.append(t)
+    return out
 
 
 def sol_targets(preset_key: str, custom_pattern: Optional[Tuple[str, str, bool]]) -> Optional[List[str]]:
@@ -642,12 +663,15 @@ def sol_targets(preset_key: str, custom_pattern: Optional[Tuple[str, str, bool]]
         "suffix10": [f":{c * 10}" for c in alphabet],
         "word": [f"{w}:" for w in words if not w.startswith("1")] + [f":{w}" for w in words if len(w) <= 10],
         "deadprefixsuffix": [f"{a}:{b}" for a in dead for b in dead],
+        "edge6": [f"{c * 6}:" for c in alphabet if c != "1"] + [f":{c * 6}" for c in alphabet],
+        "pump": [":pump"],
+        "solana": [f"{v}:" for v in _case_variants("solana", chars) or []],
     }
     if preset_key == "all":
         # dead…dead — 256 пар написаний; тут хватит начала (надмножество, точное
         # условие проверяет предикат), иначе целей больше, чем принимает движок.
         rest = {t for key, group in by_preset.items() if key != "deadprefixsuffix" for t in group}
-        targets = sorted(rest | {f"{a}:" for a in dead})
+        targets = _prune_targets(list(rest | {f"{a}:" for a in dead}))
     else:
         targets = by_preset.get(preset_key) or []
     if preset_key in ("word", "all") and any(len(w) > 10 for w in words):
@@ -698,9 +722,11 @@ def metal_eth_worker(binary_path: str, eth_targets: Optional[List[str]], trx_tar
 
 
 def metal_sol_worker(binary_path: str, targets: List[str], preset_key: str, result_queue: "mp.Queue",
-                     stats_counter, stop_event, gpu_limits: Tuple[str, ...] = ()) -> None:
+                     stats_counter, stop_event, gpu_limits: Tuple[str, ...] = (), with_bycatch: bool = False) -> None:
     """Solana на видеокарте: тот же движок в режиме ed25519 (--sol-target)."""
     cmd = [binary_path] + list(gpu_limits)
+    if with_bycatch:
+        cmd += bycatch.sol_engine_args()
     for target in targets:
         cmd += ["--sol-target", target]
     _pump_eth_engine(cmd, preset_key, result_queue, stats_counter, stop_event)
@@ -824,8 +850,9 @@ def generate_vanity_json(networks: List[str], preset_key: str,
         gpu_nets = ["eth"]
     # Solana — отдельный процесс того же движка (своё ядро, ed25519).
     sol_on_gpu = bool(gpu_sol_targets)
-    # Улов — про адреса EVM: при поиске только Bitcoin он заставил бы GPU
-    # считать ещё и keccak, а это −30% скорости.
+    # Улов EVM — только если GPU и так считает keccak: при поиске только Bitcoin
+    # он стоил бы −30% скорости. У Solana — свой улов в её ядре (−13%).
+    sol_bycatch = with_bycatch and sol_on_gpu
     with_bycatch = with_bycatch and bool({"eth", "trx"} & set(gpu_nets))
 
     # ETH без GPU: ethvanity (Rust, CPU) — по тем же целям «начало:конец», что и GPU.
@@ -878,7 +905,8 @@ def generate_vanity_json(networks: List[str], preset_key: str,
             effective_workers += 1
         if sol_on_gpu:
             t = threading.Thread(target=metal_sol_worker, daemon=True, args=(
-                gpu_path, gpu_sol_targets, preset_key, result_queue, stats_counter, stop_event, gpu_limits))
+                gpu_path, gpu_sol_targets, preset_key, result_queue, stats_counter, stop_event, gpu_limits,
+                sol_bycatch))
             t.start()
             procs.append(t)
             effective_workers += 1
@@ -919,7 +947,7 @@ def generate_vanity_json(networks: List[str], preset_key: str,
         "workers_total": workers_total,
         "gpu": gpu_info,
         "fake": bool(fake_found_interval),
-        "bycatch": bool(with_bycatch and gpu_nets and not split_key),
+        "bycatch": bool((with_bycatch and gpu_nets and not split_key) or sol_bycatch),
     })
 
     stdin_thread = threading.Thread(target=stdin_listener, args=(stop_event,), daemon=True)
@@ -970,7 +998,8 @@ def generate_vanity_json(networks: List[str], preset_key: str,
                 # Улов не входит в счётчик находок и редкость цели.
                 bycatch_count += 1
                 if bycatch_count <= MAX_DETAILED_FINDS:
-                    emit(build_bycatch_event(BYCATCH_SEQ_BASE + bycatch_count, address, private_key, extra, lang))
+                    emit(build_bycatch_event(BYCATCH_SEQ_BASE + bycatch_count, address, private_key, extra, lang,
+                                             network=network_name))
                 continue
             found_count += 1
 
@@ -1062,6 +1091,27 @@ def _poisson_tail_rarity(mean: float, k: int) -> Optional[int]:
     return int(1 / p) if p > 0 else None
 
 
+_B58_ORDER = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def sol_prefix_rarity(prefix: str, case_sensitive: bool = True) -> Optional[int]:
+    """Точное «1 из N» для начала адреса Solana. Первый символ 44-значного адреса —
+    только 2…J, 43-значного — любой (как solPrefixProbability в приложении)."""
+    value = lambda s: sum(_B58_ORDER.index(c) * 58 ** i for i, c in enumerate(reversed(s)))
+    variants = [prefix] if case_sensitive else _case_variants(prefix, set(_B58_ORDER)) or []
+    width = 0
+    for v in variants:
+        if v.startswith("1") or not v:
+            continue
+        for length, low, high in ((44, 58 ** 43, 2 ** 256 - 1), (43, 2 ** 248, 58 ** 43 - 1)):
+            if len(v) > length:
+                continue
+            lo = max(value(v + "1" * (length - len(v))), low)
+            hi = min(value(v + "z" * (length - len(v))), high)
+            width += max(0, hi - lo + 1)
+    return 2 ** 256 // width if width else None
+
+
 def estimate_rarity(preset_key: str, network: str) -> Optional[int]:
     """Грубая оценка «1 из N» для встроенного пресета на конкретной сети."""
     alphabet = ALPHABET_SIZES.get(network, 58)
@@ -1072,6 +1122,12 @@ def estimate_rarity(preset_key: str, network: str) -> Optional[int]:
 
     if preset_key in ("suffix10", "prefix10"):
         return anchored_run(10)
+    if preset_key in ("edge6", "edge7", "edge8"):
+        return anchored_run(int(preset_key[4:])) // 2   # начало или конец
+    if preset_key == "pump":
+        return alphabet ** 4
+    if preset_key == "solana":
+        return sol_prefix_rarity("solana", case_sensitive=False)
     if preset_key == "prefix5":
         return anchored_run(5)
     if preset_key == "deadprefixsuffix":
@@ -1229,7 +1285,8 @@ def generate_create2_json(params: "create2.Params", worker_override: Optional[in
 
 
 def generate_tonsub_json(raw_key: str, pattern: str, mode: str, case_sensitive: bool, bounceable: bool,
-                         worker_override: Optional[int] = None, lang: str = "ru") -> None:
+                         worker_override: Optional[int] = None, lang: str = "ru", engine_pref: str = "auto",
+                         gpu_limits: Tuple[str, ...] = ()) -> None:
     """TON: перебор номера подкошелька v4r2 для существующего ключа. Протокол —
     как у остальных режимов; пространство конечное (2^32), поэтому поиск сам
     завершается с reason "exhausted"."""
@@ -1251,7 +1308,9 @@ def generate_tonsub_json(raw_key: str, pattern: str, mode: str, case_sensitive: 
     result_queue: Queue = mp.Queue()
     stats_counter = Value(ctypes.c_ulonglong, 0)
     engine, procs = tonsub.start_search(public_key, pattern, mode, case_sensitive, bounceable,
-                                        workers, result_queue, stats_counter, stop_event)
+                                        workers, result_queue, stats_counter, stop_event, engine_pref, gpu_limits)
+    if engine == "metal":
+        workers = 1
     label = (_CUSTOM_MODE_LABELS_EN if lang == "en" else _CUSTOM_MODE_LABELS).get(mode, mode)
     conditions = f'"{pattern}" ({label})' + (" [Aa]" if case_sensitive else "")
     network_full = "TON · subwallet" if lang == "en" else "TON · подкошелёк"
@@ -1264,7 +1323,8 @@ def generate_tonsub_json(raw_key: str, pattern: str, mode: str, case_sensitive: 
         "preset_desc": conditions,
         "cpu_count": os.cpu_count() or 0,
         "workers_total": workers,
-        "gpu": {"available": engine == "ethvanity", "path": None, "tool": engine if engine == "ethvanity" else None},
+        "gpu": {"available": engine in ("metal", "ethvanity"), "path": None,
+                "tool": engine if engine in ("metal", "ethvanity") else None},
         "fake": False,
     })
     threading.Thread(target=stdin_listener, args=(stop_event,), daemon=True).start()
@@ -1289,7 +1349,7 @@ def generate_tonsub_json(raw_key: str, pattern: str, mode: str, case_sensitive: 
     threading.Thread(target=stats_loop, daemon=True).start()
 
     found_count, finished_workers, reason = 0, 0, "user_stop"
-    expected_done = 1 if engine == "ethvanity" else workers
+    expected_done = 1 if engine in ("metal", "ethvanity") else workers
     try:
         while not stop_event.is_set():
             try:
@@ -1306,7 +1366,7 @@ def generate_tonsub_json(raw_key: str, pattern: str, mode: str, case_sensitive: 
                     break
                 continue
             found_count += 1
-            if found_count > MAX_DETAILED_FINDS:
+            if found_count > MAX_TONSUB_FINDS:
                 continue
             filepath = tonsub.save_result(core.RESULTS_DIR, address, wallet_id, public_key, conditions)
             emit({
@@ -1360,8 +1420,10 @@ def main() -> None:
                 workers = max(1, int(args[args.index("--workers") + 1]))
             except (IndexError, ValueError):
                 workers = None
+        engine_pref = args[args.index("--engine") + 1] if "--engine" in args and args.index("--engine") + 1 < len(args) else "auto"
         generate_tonsub_json(raw_key, pattern.strip(), mode.strip().lower() or "prefix",
-                             "--custom-case" in args, "--bounceable" in args, workers, lang=lang)
+                             "--custom-case" in args, "--bounceable" in args, workers, lang=lang,
+                             engine_pref=engine_pref, gpu_limits=gpu_limit_args(args))
         return
 
     if "--create2" in args:

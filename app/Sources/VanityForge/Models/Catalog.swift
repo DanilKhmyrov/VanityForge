@@ -20,14 +20,14 @@ enum NetworkVisual {
 
     static func gradient(for key: String) -> LinearGradient {
         LinearGradient(
-            colors: colors[key] ?? [.gray, .gray.opacity(0.6)],
+            colors: colors[key == "tonsub" ? "ton" : key] ?? [.gray, .gray.opacity(0.6)],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
     }
 
     static func accent(for key: String) -> Color {
-        colors[key]?.first ?? .gray
+        colors[key == "tonsub" ? "ton" : key]?.first ?? .gray
     }
 }
 
@@ -156,6 +156,9 @@ final class AppCatalog {
         if network == "sol", mode == .prefix {
             return ok && Self.solPrefixProbability(pattern, caseSensitive: caseSensitive) > 0
         }
+        if network == "ton", mode == .prefix {
+            return ok && Self.tonPrefixProbability(pattern, caseSensitive: caseSensitive) > 0
+        }
         return ok
     }
 
@@ -207,6 +210,24 @@ final class AppCatalog {
         return share
     }
 
+    /// Доля адресов TON (UQ…/EQ…), начинающихся с prefix после тега. Первый
+    /// символ после тега — биты 12–17 адреса, а биты 12–15 там всегда нули
+    /// (workchain 0), поэтому он бывает только A, B, C или D.
+    nonisolated static func tonPrefixProbability(_ prefix: String, caseSensitive: Bool) -> Double {
+        let chars = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+        var share = 1.0
+        for (i, c) in prefix.enumerated() {
+            let spellings = caseSensitive ? [c] : Array(Set([Character(c.lowercased()), Character(c.uppercased())]))
+            let valid = spellings.filter { chars.contains($0) }
+            if i == 0 {
+                share *= Double(valid.filter { "ABCD".contains($0) }.count) / 4
+            } else {
+                share *= Double(valid.count) / 64
+            }
+        }
+        return share
+    }
+
     nonisolated private static func base58Value(_ s: String) -> Double {
         s.reduce(0.0) { $0 * 58 + Double(base58Order.firstIndex(of: $1) ?? 0) }
     }
@@ -253,6 +274,8 @@ final class AppCatalog {
                 probability = Self.tronPrefixProbability(pattern, caseSensitive: caseSensitive)
             case .prefix where net == "sol":
                 probability = Self.solPrefixProbability(pattern, caseSensitive: caseSensitive)
+            case .prefix where net == "ton":
+                probability = Self.tonPrefixProbability(pattern, caseSensitive: caseSensitive)
             case .prefix where net == "btc1":
                 probability = pow(alphabet, -(len - 1))  // ведущая «1» есть у всех
             case .prefix where net == "btc" && pattern.lowercased().hasPrefix("bc1q"):
@@ -272,7 +295,7 @@ final class AppCatalog {
                 let letterCount = Double(pattern.filter { $0.isLetter }.count)
                 probability *= pow(0.5, letterCount)
             }
-            if !caseSensitive, net != "eth", !((net == "trx" || net == "sol") && mode == .prefix), let chars = Self.alphabetChars[net] {
+            if !caseSensitive, net != "eth", !(["trx", "sol", "ton"].contains(net) && mode == .prefix), let chars = Self.alphabetChars[net] {
                 let spellings = pattern.reduce(1.0) { product, c in
                     let options = Set([Character(c.lowercased()), Character(c.uppercased())]).filter { chars.contains($0) }
                     return product * Double(max(options.count, 1))

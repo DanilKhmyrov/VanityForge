@@ -92,6 +92,31 @@ final class SessionViewModel {
     /// 6% скорости EVM (M4: 5,7 против 95 млн/с). Пока своей не намерено — оценка от EVM.
     static let solGPUShare = 0.06
 
+    /// TON: красивый адрес для существующего кошелька — перебор номера подкошелька
+    /// (ключ и сид-фраза те же). Только когда выбрана одна сеть TON.
+    var tonSubwalletEnabled: Bool = false {
+        didSet { if tonSubwalletEnabled != oldValue { saveSettings() } }
+    }
+    var tonSubwalletKey: String = ""
+    static let tonSubwalletSpace = 4_294_967_296.0
+    var tonSubwalletAvailable: Bool { searchMode == .wallets && selectedNetworks == ["ton"] }
+    var tonSubwalletActive: Bool { tonSubwalletAvailable && tonSubwalletEnabled }
+    var tonSubwalletKeyTrimmed: String { tonSubwalletKey.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// Публичный ключ (64 hex) или адрес кошелька — ключ по адресу bridge.py берёт из tonapi.
+    var tonSubwalletKeyValid: Bool {
+        let key = tonSubwalletKeyTrimmed
+        let hex = key.lowercased().hasPrefix("0x") ? String(key.dropFirst(2)) : key
+        if hex.count == 64, hex.allSatisfy(\.isHexDigit) { return true }
+        if key.count == 48, key.allSatisfy({ $0.isLetter || $0.isNumber || "-_+/".contains($0) }) { return true }
+        if key.hasPrefix("0:"), key.count == 66, key.dropFirst(2).allSatisfy(\.isHexDigit) { return true }
+        return false
+    }
+    /// Сколько адресов с таким шаблоном в среднем есть среди всех 2^32 подкошельков.
+    var tonSubwalletExpectedFinds: Double? {
+        guard tonSubwalletActive, isCustomPreset, let rarity = targetRarity, rarity > 0 else { return nil }
+        return Self.tonSubwalletSpace / Double(rarity)
+    }
+
     var splitKeyTrimmed: String { Create2Math.strip(splitKeyPublic) }
     var splitKeyValid: Bool {
         let body = splitKeyTrimmed
@@ -158,8 +183,9 @@ final class SessionViewModel {
         switch searchMode {
         case .contracts: return false
         case .avatar: return willUseGPU
-        // Улов — про адреса EVM: при поиске только Bitcoin его нет (keccak замедлил бы GPU).
-        case .wallets: return willUseGPU && !splitKeyEnabled && !selectedNetworks.isDisjoint(with: ["eth", "trx"])
+        // Улов — у EVM (при поиске только Bitcoin его нет: keccak замедлил бы GPU) и у Solana.
+        case .wallets: return willUseGPU && !splitKeyEnabled && !tonSubwalletActive
+            && !selectedNetworks.isDisjoint(with: ["eth", "trx", "sol"])
         }
     }
 
@@ -229,6 +255,8 @@ final class SessionViewModel {
     var lastMeasuredGPUSpeed: Double?
     /// Solana на видеокарте — своя скорость, в ~17 раз ниже EVM.
     var lastMeasuredSolGPUSpeed: Double?
+    /// Подкошельки TON — три SHA-256 на номер: ~75 млн/с на GPU, ~7 млн/с на CPU.
+    var lastMeasuredTonSubSpeed: Double?
     /// Перебор salt для CREATE2 в разы быстрее перебора ключей — его скорость
     /// меряется и хранится отдельно, иначе оценки времени врали бы в обе стороны.
     var lastMeasuredCreate2Speed: Double?
@@ -242,7 +270,9 @@ final class SessionViewModel {
         case (.contracts, .create2): last = lastMeasuredCreate2Speed
         case (.contracts, .create3): last = lastMeasuredCreate3Speed
         default:
-            if willUseGPU, selectedNetworks.contains("sol") {
+            if tonSubwalletActive {
+                last = lastMeasuredTonSubSpeed ?? (useGPU ? 70_000_000 : 7_000_000)
+            } else if willUseGPU, selectedNetworks.contains("sol") {
                 // С Solana в выборке оценка — по ней: она самая медленная.
                 last = lastMeasuredSolGPUSpeed ?? lastMeasuredGPUSpeed.map { $0 * Self.solGPUShare }
             } else {
@@ -306,6 +336,7 @@ final class SessionViewModel {
     /// Пойдёт ли текущий поиск кошельков на видеокарту: GPU-движок знает EVM и TRON.
     var willUseGPU: Bool {
         if searchMode == .avatar { return useGPU }
+        if tonSubwalletActive { return useGPU && !fakeMode }
         return useGPU && !fakeMode && !selectedNetworks.isEmpty && selectedNetworks.isSubset(of: Self.gpuNetworks)
     }
 
@@ -331,7 +362,11 @@ final class SessionViewModel {
         let bad = catalog.invalidCharacters(pattern, network: net, caseSensitive: customPatternCaseSensitive)
         var message: String
         if bad.isEmpty {
-            message = t(.patternTronStart)
+            switch net {
+            case "ton": message = t(.patternTonStart)
+            case "btc1": message = t(.patternBtc1Start)
+            default: message = t(.patternTronStart)
+            }
         } else {
             let list = bad.map { "«\($0)»" }.joined(separator: ", ")
             let alphabet: L = net == "eth" ? .alphabetHex : (net == "ton" ? .alphabetTon : .alphabetBase58)
@@ -436,6 +471,11 @@ final class SessionViewModel {
         }
         if searchMode == .avatar { return avatarStyle == .jazzicon ? jazziconSeed != nil : !avatarTarget.isEmpty }
         guard !selectedNetworks.isEmpty else { return false }
+        if tonSubwalletActive {
+            return tonSubwalletKeyValid && !fakeMode && isCustomPreset && !trimmedCustomPattern.isEmpty
+                && trimmedCustomPattern.count <= 46 && customPatternPossible
+                && trimmedCustomPattern.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+        }
         if splitKeyEnabled { guard splitKeyValid, splitKeyNetworksOK, !fakeMode else { return false } }
         if isCustomPreset { return !trimmedCustomPattern.isEmpty && customPatternPossible }
         if selectedPreset == "word" { return !selectedWords.isEmpty }
@@ -466,6 +506,9 @@ final class SessionViewModel {
         var lastMeasuredSpeed: Double?
         var lastMeasuredGPUSpeed: Double?
         var lastMeasuredSolGPUSpeed: Double?
+        var lastMeasuredTonSubSpeed: Double?
+        var tonSubwalletEnabled: Bool?
+        var tonSubwalletKey: String?
         var speedEstimateAuto: Bool?
         var manualSpeedText: String?
         var language: String?
@@ -512,6 +555,9 @@ final class SessionViewModel {
             lastMeasuredSpeed: lastMeasuredSpeed,
             lastMeasuredGPUSpeed: lastMeasuredGPUSpeed,
             lastMeasuredSolGPUSpeed: lastMeasuredSolGPUSpeed,
+            lastMeasuredTonSubSpeed: lastMeasuredTonSubSpeed,
+            tonSubwalletEnabled: tonSubwalletEnabled,
+            tonSubwalletKey: tonSubwalletKey,
             speedEstimateAuto: speedEstimateAuto,
             manualSpeedText: manualSpeedText,
             language: language.rawValue,
@@ -556,6 +602,9 @@ final class SessionViewModel {
         lastMeasuredSpeed = settings.lastMeasuredSpeed
         lastMeasuredGPUSpeed = settings.lastMeasuredGPUSpeed
         lastMeasuredSolGPUSpeed = settings.lastMeasuredSolGPUSpeed
+        lastMeasuredTonSubSpeed = settings.lastMeasuredTonSubSpeed
+        tonSubwalletEnabled = settings.tonSubwalletEnabled ?? false
+        tonSubwalletKey = settings.tonSubwalletKey ?? ""
         // До 1.2.2 скорость GPU-прогонов писалась в общую ячейку; CPU здесь
         // не выдаёт и 10 млн/с, так что такое значение — точно от видеокарты.
         if lastMeasuredGPUSpeed == nil, let speed = lastMeasuredSpeed, speed > 10_000_000 {
@@ -643,6 +692,16 @@ final class SessionViewModel {
             return
         }
 
+        if tonSubwalletActive {
+            let stream = bridge.startTonSubwallet(
+                key: tonSubwalletKeyTrimmed, pattern: trimmedCustomPattern, mode: customPatternMode,
+                caseSensitive: customPatternCaseSensitive, useGPU: useGPU, gpuLoad: gpuLoad,
+                workerCount: workerCount, language: language
+            )
+            consume(stream)
+            return
+        }
+
         let networks = orderedNetworks
         let fake = fakeMode ? 0.8 : nil
         let customPattern: (text: String, mode: CustomPatternMode, caseSensitive: Bool)? =
@@ -715,12 +774,20 @@ final class SessionViewModel {
         case .stopped(let e):
             lastStopped = e
             phase = .idle
+            // Итог из stopped точнее последней статистики: у конечного перебора
+            // (подкошельки TON) иначе осталось бы «4,18 из 4,29 млрд».
+            if let last = stats, e.totalChecked > last.totalChecked {
+                stats = StatsEvent(elapsedSeconds: e.elapsedSeconds, totalChecked: e.totalChecked,
+                                   speed: last.speed, workersTotal: last.workersTotal)
+            }
             // Короткие прогоны (<10с) слишком шумные для оценки скорости —
             // не перезаписываем ими предыдущее, более надёжное измерение.
             if e.elapsedSeconds >= 10, e.totalChecked > 0 {
                 let speed = Double(e.totalChecked) / e.elapsedSeconds
                 if let net = started?.networks.first, let kind = ContractKind(rawValue: net) {
                     if kind == .create3 { lastMeasuredCreate3Speed = speed } else { lastMeasuredCreate2Speed = speed }
+                } else if started?.networks == ["tonsub"] {
+                    lastMeasuredTonSubSpeed = speed
                 } else if started?.gpu.tool == "metal", started?.networks == ["sol"] {
                     lastMeasuredSolGPUSpeed = speed
                 } else if started?.gpu.tool == "metal" {

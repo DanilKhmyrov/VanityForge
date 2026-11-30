@@ -57,6 +57,7 @@ enum HistoryLoader {
     static let networkFullNames: [String: String] = [
         "sol": "Solana", "eth": "EVM (ETH, BSC, Polygon)", "trx": "Tron", "ton": "TON",
         "create2": "CREATE2", "create3": "CREATE3", "splitkey": "Split-key",
+        "btc": "Bitcoin (bc1q…)", "btc1": "Bitcoin (1…)", "tonsub": "TON · subwallet",
     ]
 
     private static func isDirectory(_ url: URL) -> Bool {

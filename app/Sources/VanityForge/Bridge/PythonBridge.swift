@@ -75,6 +75,17 @@ final class PythonBridge {
         return run(arguments: arguments, language: language)
     }
 
+    /// TON: перебор номера подкошелька для существующего ключа (tonsub.py).
+    func startTonSubwallet(key: String, pattern: String, mode: CustomPatternMode, caseSensitive: Bool, useGPU: Bool,
+                           gpuLoad: Int, workerCount: Int?, language: AppLanguage) -> AsyncStream<BridgeEvent> {
+        var arguments = ["--ton-subwallet", key, "--custom", "\(mode.rawValue):\(pattern)",
+                         "--lang", language.rawValue, "--engine", useGPU ? "auto" : "cpu"]
+        if caseSensitive { arguments += ["--custom-case"] }
+        if gpuLoad < 100 { arguments += ["--gpu-load", String(gpuLoad)] }
+        if let workerCount { arguments += ["--workers", String(workerCount)] }
+        return run(arguments: arguments, language: language)
+    }
+
     /// Режим CREATE2: тот же протокол событий, другие аргументы (см. create2.py).
     func startCreate2(kind: ContractKind, factory: String, initCodeHash: String, caller: String, goal: Create2Goal,
                       minBytes: Int, prefix: String, hookFlags: UInt16, useGPU: Bool, gpuLoad: Int, workerCount: Int?,

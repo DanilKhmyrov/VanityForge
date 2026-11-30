@@ -9,6 +9,7 @@ enum NetworkIconLoader {
     private static var cache: [String: NSImage] = [:]
 
     static func image(for key: String) -> NSImage? {
+        let key = key == "tonsub" ? "ton" : key
         if let cached = cache[key] { return cached }
         guard let url = Bundle.module.url(forResource: key, withExtension: "svg", subdirectory: "Icons"),
               let image = NSImage(contentsOf: url) else { return nil }

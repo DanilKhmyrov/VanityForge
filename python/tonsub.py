@@ -5,7 +5,8 @@ TON: красивый адрес кошелька без нового ключа
 (wallet_id / subwallet_id). Перебираем номер — ключ и сид-фраза владельца те же,
 майнеру нужен только публичный ключ (или адрес уже работающего кошелька).
 
-Быстрый путь — `ethvanity --ton-subwallet`; здесь — разбор ключа, запасной
+Быстрый путь — `metalvanity-evm --ton-subwallet` (видеокарта) или
+`ethvanity --ton-subwallet` (CPU); здесь — разбор ключа, запасной
 перебор на Python и сохранение находок.
 """
 import base64
@@ -93,15 +94,20 @@ def python_worker(public_key: bytes, pattern: str, mode: str, case_sensitive: bo
 
 
 def start_search(public_key: bytes, pattern: str, mode: str, case_sensitive: bool, bounceable: bool,
-                 workers: int, result_queue, stats_counter, stop_event) -> Tuple[str, List]:
-    """Находки — (address, wallet_id) в result_queue; ("done", 0) — пространство перебрано."""
+                 workers: int, result_queue, stats_counter, stop_event, engine_pref: str = "auto",
+                 gpu_limits: Tuple[str, ...] = ()) -> Tuple[str, List]:
+    """Находки — (address, wallet_id) в result_queue; ("done", 0) — пространство перебрано.
+    Первой — видеокарта (metalvanity-evm, все 2^32 номера примерно за минуту),
+    затем ethvanity на CPU (~10 минут), в крайнем случае — Python."""
     from create2 import find_engine
+    import engines
     import multiprocessing as mp
 
-    engine = find_engine()
+    gpu = engines.find("metalvanity-evm") if engine_pref != "cpu" else None
+    engine = gpu or find_engine()
     if engine:
-        cmd = [engine, "--ton-subwallet", public_key.hex(), "--pattern", pattern, "--mode", mode,
-               "--threads", str(workers)]
+        cmd = [engine, "--ton-subwallet", public_key.hex(), "--pattern", pattern, "--mode", mode]
+        cmd += list(gpu_limits) if gpu else ["--threads", str(workers)]
         if case_sensitive:
             cmd.append("--case")
         if bounceable:
@@ -130,7 +136,7 @@ def start_search(public_key: bytes, pattern: str, mode: str, case_sensitive: boo
 
         threading.Thread(target=pump, daemon=True).start()
         threading.Thread(target=lambda: (stop_event.wait(), proc.kill()), daemon=True).start()
-        return "ethvanity", [proc]
+        return ("metal" if gpu else "ethvanity"), [proc]
 
     procs = []
     for i in range(workers):

@@ -20,9 +20,9 @@
 //        тот же seed, у которого последнее слово XOR i.
 // cfg: [0] потоков, [1] B — кандидатов на поток, [2] ёмкость out, [3] W (для справки),
 //      [4] число целей n и n целей по 24 слова, затем m и m «содержит» по 12 слов
-//      (раскладка — у sol_hit).
+//      (раскладка — у sol_hit), затем побочный улов (раскладка — у sol_bycatch).
 // out: по 12 uint на совпадение: поток, i, публичный ключ (8 слов, little-endian
-//      как в кодировке ed25519), 0, 0.
+//      как в кодировке ed25519), 1 — побочный улов (0 — цель), 0.
 
 #include <metal_stdlib>
 using namespace metal;
@@ -309,6 +309,25 @@ static inline void b58_digits44(thread const uint *n_in, thread uchar *digits) {
 // «Содержит» — по 12 слов: [0] длина | (1 << 16) без учёта регистра, дальше по
 //   байту: цифры base58 (0..57) или классы B58_FOLD.
 // Адрес — «1» на каждый нулевой старший байт, затем значащие цифры числа.
+// 44 цифры адреса и где в них начинается сам адрес: ведущие нулевые цифры минус
+// «1» за нулевые байты (их адрес содержит).
+static inline int address_digits(thread const uint *n, thread uchar *d) {
+    b58_digits44(n, d);
+    int lead = 0;
+    while (lead < 44 && d[lead] == 0) lead++;
+    int zero_bytes = 0;
+    while (zero_bytes < 32 && ((n[zero_bytes >> 2] >> (24 - 8 * (zero_bytes & 3))) & 0xffu) == 0) zero_bytes++;
+    return max(0, lead - zero_bytes);
+}
+
+static inline uint pattern_byte(constant uint *pt, int j) {
+    return (pt[1 + (j >> 2)] >> (8 * (j & 3))) & 0xffu;
+}
+
+// Внимание: тело sol_hit чувствительно к форме кода. Вариант, где цифры
+// считаются через общую с sol_bycatch функцию address_digits, компилятор Metal
+// собирает неверно — портятся ключи всех кандидатов, даже когда до этой ветки
+// дело не доходит (самотест это ловит). Поэтому здесь цифры считаются на месте.
 static inline bool sol_hit(thread const uint *n, constant uint *targets, constant uint *contains) {
     uint ntargets = targets[0];
     for (uint k = 0; k < ntargets; k++) {
@@ -352,6 +371,35 @@ static inline bool sol_hit(thread const uint *n, constant uint *targets, constan
     return false;
 }
 
+// Побочный улов: [0] R — серия от R одинаковых символов в начале или в конце
+// (0 — без серий), [1] m и m слов по 12 слов, как «содержит», — классы
+// B58_FOLD (без учёта регистра), ищутся в начале и в конце адреса.
+static inline bool sol_bycatch(thread const uint *n, constant uint *bc) {
+    uchar d[44];
+    int start = address_digits(n, d);
+    uint run = bc[0];
+    if (run != 0) {
+        int a = start;
+        while (a + 1 < 44 && d[a + 1] == d[start]) a++;
+        if (uint(a - start + 1) >= run) return true;
+        int b = 43;
+        while (b - 1 >= start && d[b - 1] == d[43]) b--;
+        if (uint(44 - b) >= run) return true;
+    }
+    for (uint k = 0; k < bc[1]; k++) {
+        constant uint *pt = bc + 2 + k * 12;
+        int len = int(pt[0] & 0xffffu);
+        bool at_start = true, at_end = true;
+        for (int j = 0; j < len && (at_start || at_end); j++) {
+            uint want = pattern_byte(pt, j);
+            at_start = at_start && B58_FOLD[d[start + j]] == want;
+            at_end = at_end && B58_FOLD[d[44 - len + j]] == want;
+        }
+        if (at_start || at_end) return true;
+    }
+    return false;
+}
+
 kernel void sol_step(device const uint *seeds  [[buffer(0)]],
                      device const uint *table  [[buffer(1)]],
                      device uint *scratch      [[buffer(2)]],
@@ -363,6 +411,8 @@ kernel void sol_step(device const uint *seeds  [[buffer(0)]],
     if (t >= threads) return;
     constant uint *targets = cfg + 4;
     constant uint *contains = targets + 1 + targets[0] * 24;
+    constant uint *bycatch = contains + 1 + contains[0] * 12;
+    bool bycatch_on = bycatch[0] != 0 || bycatch[1] != 0;
 
     uint seed[8];
     for (int i = 0; i < 8; i++) seed[i] = seeds[t * 8 + i];
@@ -370,7 +420,11 @@ kernel void sol_step(device const uint *seeds  [[buffer(0)]],
 
     // scratch: по 4 элемента поля на кандидата — X, Y, Z и произведение Z_0..Z_i.
     #define SLOT(i, f) (scratch + ((ulong((i) * 4 + (f)) * threads + t) * 8))
+    // Произведение Z начинается с единицы: неинициализированный acc в ветке,
+    // которая «не выполняется», компилятор Metal однажды уже превратил в мусор.
     Fe acc;
+    for (int w = 0; w < 8; w++) acc.v[w] = 0;
+    acc.v[0] = 1;
     for (uint i = 0; i < batch; i++) {
         seed[7] = last ^ i;
         ulong h[4];
@@ -385,7 +439,7 @@ kernel void sol_step(device const uint *seeds  [[buffer(0)]],
         store_fe(SLOT(i, 0), p.X);
         store_fe(SLOT(i, 1), p.Y);
         store_fe(SLOT(i, 2), p.Z);
-        acc = i == 0 ? p.Z : fe_mul(acc, p.Z);
+        acc = fe_mul(acc, p.Z);
         store_fe(SLOT(i, 3), acc);
     }
     Fe inv = fe_inv(acc);
@@ -403,13 +457,15 @@ kernel void sol_step(device const uint *seeds  [[buffer(0)]],
         enc[7] = y.v[7] | ((x.v[0] & 1u) << 31);
         uint n[8];
         for (int w = 0; w < 8; w++) n[w] = bswap(enc[w]);
-        if (sol_hit(n, targets, contains)) {
+        bool hit = sol_hit(n, targets, contains);
+        bool caught = !hit && bycatch_on && sol_bycatch(n, bycatch);
+        if (hit || caught) {
             uint idx = atomic_fetch_add_explicit(hits, 1, memory_order_relaxed);
             if (idx < cfg[2]) {
                 device uint *slot = out + idx * 12;
                 slot[0] = t; slot[1] = uint(i);
                 for (int w = 0; w < 8; w++) slot[2 + w] = enc[w];
-                slot[10] = 0; slot[11] = 0;
+                slot[10] = caught ? 1u : 0u; slot[11] = 0;
             }
         }
     }

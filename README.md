@@ -13,7 +13,9 @@ A generator for "vanity" crypto addresses: **EVM (ETH, BSC, Polygon, etc.)**, **
 - **Contracts:** mining a salt for CREATE2 or CREATE3 (CreateX) — leading zeros, zero bytes, a prefix, Uniswap v4 hook flags
 - **Split-key:** mine a vanity EVM/TRON address for a client who sends only a public key — only they will know the private key
 - **Avatar:** draw an 8×8 blockies icon (the one Etherscan shows) and pick its colors, or pick a round MetaMask icon (jazzicon) from a gallery — the GPU finds an address with that icon; the tolerance can be fitted to a target time
-- **Bycatch:** while the GPU searches for your condition it also catches addresses that are pretty on their own (9+ identical characters at an edge, words like `deadc0ffee`), at no speed cost
+- **Bycatch:** while the GPU searches for your condition it also catches addresses that are pretty on their own: for EVM 9+ identical characters at an edge or words like `deadc0ffee` (no speed cost), for Solana 6+ identical characters or words like `solana`, `phantom` (−13% speed)
+- **TON subwallet:** a vanity address for a wallet you already have — same key and seed phrase, only the subwallet number changes; the GPU checks all 4.29 billion numbers in about a minute
+- **Presets that fit the network:** besides "10 identical characters" (years on Solana), Solana has 6 at an edge, a `pump` ending like pump.fun tokens and a `solana` start; Bitcoin has 8 (bc1q…) and 7 (1…) at an edge
 - **Address rating:** paste any address to see what makes it pretty, how rare that is and how long it would take to find on your Mac; save the result as an image
 - Exact rarity and time estimates, the chance of having found something by now; impossible patterns are flagged before the start
 - Find cards with the matching part highlighted, a QR code, a block-explorer link; history of all finds
@@ -44,7 +46,8 @@ open VanityForge.app
 | Solana | GPU, `metalvanity-evm` | ~6M |
 | Solana, GPU off | CPU, 10 processes | ~50–90K |
 | TON, new wallet | CPU, 10 processes | ~120 |
-| TON, subwallet of an existing key | CPU, `ethvanity` | ~7.5M |
+| TON, subwallet of an existing key | GPU, `metalvanity-evm` | ~75M (all 2^32 in a minute) |
+| TON, subwallet, GPU off | CPU, `ethvanity` | ~7.5M |
 | Contracts CREATE2 / CREATE3 | GPU, `metalvanity` | ~170M / ~60M |
 
 Figures are for a cool machine: a fanless MacBook Air slows down after a few minutes under load (we saw the GPU drop from ~90M to 40–60M).
@@ -56,7 +59,7 @@ EVM and TRON go to the GPU; with the GPU off, EVM is searched by `ethvanity` (Ru
 - **`metalvanity-evm`** ([engines/metalvanity-evm](engines/metalvanity-evm)) — secp256k1 and keccak in a Metal kernel. Each thread checks a window of points Q ± j·G with one batched inversion per 513 points. The same pass checks TRON: a base58 prefix becomes a numeric range, the end and the middle of the address are checked via sha256d and base58 on the GPU.
 - **Solana** ([sol.metal](engines/metalvanity-evm/src/sol.metal)) is a separate kernel in the same engine. Wallets store a 32-byte seed and the curve key is SHA-512 of it, so the "next key = previous + G" trick doesn't apply: every candidate costs a full SHA-512 and a scalar multiplication. The multiplication uses a precomputed table of 12-bit windows (22 point additions, no doublings) and one batched inversion per 32 keys; a base58 prefix becomes a range of 256-bit numbers. Each run gets fresh random seeds from the OS; at most one find per GPU thread per run is reported, so no two finds have related keys.
 - Every find is re-derived from its private key on the CPU twice (libsecp256k1, then coincurve; for Solana ed25519-dalek, then solders) before it is shown. Each GPU thread starts from its own random key, all starts are reseeded every 30 s.
-- **TON:** a new key is derived from a mnemonic (PBKDF2), so only ~120 addresses/s. It is much faster to search a vanity address for an existing wallet by its subwallet number: 2^32 options in about 10 minutes, the key and the mnemonic stay the same (`python3 python/bridge.py --ton-subwallet <public key or address> --custom prefix:ABC`).
+- **TON:** a new key is derived from a mnemonic (PBKDF2), so only ~120 addresses/s. It is much faster to search a vanity address for an existing wallet by its subwallet number: the key and the mnemonic stay the same, and the GPU ([ton.metal](engines/metalvanity-evm/src/ton.metal): three SHA-256 blocks per number) goes through all 2^32 options in about a minute (10 minutes on the CPU). In the app: select only TON and turn on "Subwallet of my wallet"; from the CLI: `python3 python/bridge.py --ton-subwallet <public key or address> --custom prefix:ABC`. The first character after `UQ`/`EQ` can only be A–D (its top bits are always zero).
 
 ## Contracts (CREATE2 / CREATE3)
 
