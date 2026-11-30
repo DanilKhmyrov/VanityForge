@@ -86,8 +86,11 @@ final class SessionViewModel {
     }
     var splitKeyPublic: String = ""
     static let splitKeyNetworks: Set<String> = ["eth", "trx"]
-    /// Сети, которые умеет видеокарта (metalvanity-evm): всё на secp256k1.
-    static let gpuNetworks: Set<String> = ["eth", "trx", "btc", "btc1"]
+    /// Сети, которые умеет видеокарта (metalvanity-evm): secp256k1 и Solana (ed25519).
+    static let gpuNetworks: Set<String> = ["eth", "trx", "btc", "btc1", "sol"]
+    /// Solana на GPU — полный SHA-512 и умножение точки на каждый ключ, примерно
+    /// 6% скорости EVM (M4: 5,7 против 95 млн/с). Пока своей не намерено — оценка от EVM.
+    static let solGPUShare = 0.06
 
     var splitKeyTrimmed: String { Create2Math.strip(splitKeyPublic) }
     var splitKeyValid: Bool {
@@ -224,6 +227,8 @@ final class SessionViewModel {
     /// Скорость кошельков на видеокарте — в сотни раз выше CPU, поэтому хранится
     /// отдельно: иначе оценка для условия, которое пойдёт на процессор, врала бы.
     var lastMeasuredGPUSpeed: Double?
+    /// Solana на видеокарте — своя скорость, в ~17 раз ниже EVM.
+    var lastMeasuredSolGPUSpeed: Double?
     /// Перебор salt для CREATE2 в разы быстрее перебора ключей — его скорость
     /// меряется и хранится отдельно, иначе оценки времени врали бы в обе стороны.
     var lastMeasuredCreate2Speed: Double?
@@ -236,7 +241,13 @@ final class SessionViewModel {
         switch (searchMode, contractKind) {
         case (.contracts, .create2): last = lastMeasuredCreate2Speed
         case (.contracts, .create3): last = lastMeasuredCreate3Speed
-        default: last = willUseGPU ? (lastMeasuredGPUSpeed ?? lastMeasuredSpeed) : lastMeasuredSpeed
+        default:
+            if willUseGPU, selectedNetworks.contains("sol") {
+                // С Solana в выборке оценка — по ней: она самая медленная.
+                last = lastMeasuredSolGPUSpeed ?? lastMeasuredGPUSpeed.map { $0 * Self.solGPUShare }
+            } else {
+                last = willUseGPU ? (lastMeasuredGPUSpeed ?? lastMeasuredSpeed) : lastMeasuredSpeed
+            }
         }
         if speedEstimateAuto, let last, last > 0 { return last }
         let cleaned = manualSpeedText.filter { $0.isNumber || $0 == "." }
@@ -454,6 +465,7 @@ final class SessionViewModel {
         var customPatternCaseSensitive: Bool?
         var lastMeasuredSpeed: Double?
         var lastMeasuredGPUSpeed: Double?
+        var lastMeasuredSolGPUSpeed: Double?
         var speedEstimateAuto: Bool?
         var manualSpeedText: String?
         var language: String?
@@ -499,6 +511,7 @@ final class SessionViewModel {
             customPatternCaseSensitive: customPatternCaseSensitive,
             lastMeasuredSpeed: lastMeasuredSpeed,
             lastMeasuredGPUSpeed: lastMeasuredGPUSpeed,
+            lastMeasuredSolGPUSpeed: lastMeasuredSolGPUSpeed,
             speedEstimateAuto: speedEstimateAuto,
             manualSpeedText: manualSpeedText,
             language: language.rawValue,
@@ -542,6 +555,7 @@ final class SessionViewModel {
         customPatternCaseSensitive = settings.customPatternCaseSensitive ?? false
         lastMeasuredSpeed = settings.lastMeasuredSpeed
         lastMeasuredGPUSpeed = settings.lastMeasuredGPUSpeed
+        lastMeasuredSolGPUSpeed = settings.lastMeasuredSolGPUSpeed
         // До 1.2.2 скорость GPU-прогонов писалась в общую ячейку; CPU здесь
         // не выдаёт и 10 млн/с, так что такое значение — точно от видеокарты.
         if lastMeasuredGPUSpeed == nil, let speed = lastMeasuredSpeed, speed > 10_000_000 {
@@ -707,8 +721,11 @@ final class SessionViewModel {
                 let speed = Double(e.totalChecked) / e.elapsedSeconds
                 if let net = started?.networks.first, let kind = ContractKind(rawValue: net) {
                     if kind == .create3 { lastMeasuredCreate3Speed = speed } else { lastMeasuredCreate2Speed = speed }
+                } else if started?.gpu.tool == "metal", started?.networks == ["sol"] {
+                    lastMeasuredSolGPUSpeed = speed
                 } else if started?.gpu.tool == "metal" {
-                    lastMeasuredGPUSpeed = speed
+                    // Вместе с Solana скорость — сумма двух разных движков, ни на что не годится.
+                    if started?.networks.contains("sol") != true { lastMeasuredGPUSpeed = speed }
                 } else {
                     lastMeasuredSpeed = speed
                 }

@@ -182,7 +182,10 @@ enum RarityAnalyzer {
                 return acc * Double(variants) / alphabet
             }
             guard p > 0 else { continue }
-            if lower.hasPrefix(word) { add(L.rarityWordStart.s(lang).replacingOccurrences(of: "{w}", with: word), p, 0, word.count) }
+            // Начало адреса Solana — не равновероятные символы (первый у 44-значных
+            // только 2…J), поэтому для него — точная доля, как в оценке поиска.
+            let start = network == "sol" ? AppCatalog.solPrefixProbability(word, caseSensitive: false) : p
+            if start > 0, lower.hasPrefix(word) { add(L.rarityWordStart.s(lang).replacingOccurrences(of: "{w}", with: word), start, 0, word.count) }
             if lower.hasSuffix(word) { add(L.rarityWordEnd.s(lang).replacingOccurrences(of: "{w}", with: word), p, n - word.count, word.count) }
         }
         return out

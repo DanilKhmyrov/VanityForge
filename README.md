@@ -2,14 +2,14 @@
 
 # VanityForge
 
-A generator for "vanity" crypto addresses: **EVM (ETH, BSC, Polygon, etc.)**, **Bitcoin** (bc1q… and 1…), **Tron**, **Solana**, **TON**, plus vanity **smart-contract addresses** (CREATE2/CREATE3). A native macOS app and a CLI, both on the same engines; EVM, Bitcoin and TRON search runs on the Apple Silicon GPU.
+A generator for "vanity" crypto addresses: **EVM (ETH, BSC, Polygon, etc.)**, **Bitcoin** (bc1q… and 1…), **Tron**, **Solana**, **TON**, plus vanity **smart-contract addresses** (CREATE2/CREATE3). A native macOS app and a CLI, both on the same engines; EVM, Bitcoin, TRON and Solana search runs on the Apple Silicon GPU.
 
 ![VanityForge finding vanity addresses on the GPU](docs/demo.gif)
 
 ## Features
 
 - **Wallets:** presets (10 identical characters at the start or end, DEAD…DEAD, a word from your list) or your own pattern — start, end or anywhere, with or without case sensitivity
-- **GPU (Metal):** EVM and TRON at tens of millions of addresses per second; the load can be capped at 25/50/75%
+- **GPU (Metal):** EVM, TRON and Bitcoin at tens of millions of addresses per second, Solana at ~6 million (about 80× the CPU); the load can be capped at 25/50/75%
 - **Contracts:** mining a salt for CREATE2 or CREATE3 (CreateX) — leading zeros, zero bytes, a prefix, Uniswap v4 hook flags
 - **Split-key:** mine a vanity EVM/TRON address for a client who sends only a public key — only they will know the private key
 - **Avatar:** draw an 8×8 blockies icon (the one Etherscan shows) and pick its colors, or pick a round MetaMask icon (jazzicon) from a gallery — the GPU finds an address with that icon; the tolerance can be fitted to a target time
@@ -41,7 +41,8 @@ open VanityForge.app
 | TRON: end / anywhere | GPU | ~25M |
 | EVM, GPU off | CPU, `ethvanity` | ~10M |
 | Bitcoin: bc1q… / 1… | GPU, `metalvanity-evm` | ~65M |
-| Solana | CPU, 10 processes | ~50–90K |
+| Solana | GPU, `metalvanity-evm` | ~6M |
+| Solana, GPU off | CPU, 10 processes | ~50–90K |
 | TON, new wallet | CPU, 10 processes | ~120 |
 | TON, subwallet of an existing key | CPU, `ethvanity` | ~7.5M |
 | Contracts CREATE2 / CREATE3 | GPU, `metalvanity` | ~170M / ~60M |
@@ -50,10 +51,11 @@ Figures are for a cool machine: a fanless MacBook Air slows down after a few min
 
 ## How the search works
 
-EVM and TRON go to the GPU; with the GPU off, EVM is searched by `ethvanity` (Rust, CPU, the same window trick with one batched inversion per 1025 points). Solana and TON run on the CPU. Python is only a fallback for when the engines aren't built.
+EVM and TRON go to the GPU; with the GPU off, EVM is searched by `ethvanity` (Rust, CPU, the same window trick with one batched inversion per 1025 points). TON runs on the CPU. Python is only a fallback for when the engines aren't built.
 
 - **`metalvanity-evm`** ([engines/metalvanity-evm](engines/metalvanity-evm)) — secp256k1 and keccak in a Metal kernel. Each thread checks a window of points Q ± j·G with one batched inversion per 513 points. The same pass checks TRON: a base58 prefix becomes a numeric range, the end and the middle of the address are checked via sha256d and base58 on the GPU.
-- Every find is re-derived from its private key on the CPU twice (libsecp256k1, then coincurve) before it is shown. Each GPU thread starts from its own random key, all starts are reseeded every 30 s.
+- **Solana** ([sol.metal](engines/metalvanity-evm/src/sol.metal)) is a separate kernel in the same engine. Wallets store a 32-byte seed and the curve key is SHA-512 of it, so the "next key = previous + G" trick doesn't apply: every candidate costs a full SHA-512 and a scalar multiplication. The multiplication uses a precomputed table of 12-bit windows (22 point additions, no doublings) and one batched inversion per 32 keys; a base58 prefix becomes a range of 256-bit numbers. Each run gets fresh random seeds from the OS; at most one find per GPU thread per run is reported, so no two finds have related keys.
+- Every find is re-derived from its private key on the CPU twice (libsecp256k1, then coincurve; for Solana ed25519-dalek, then solders) before it is shown. Each GPU thread starts from its own random key, all starts are reseeded every 30 s.
 - **TON:** a new key is derived from a mnemonic (PBKDF2), so only ~120 addresses/s. It is much faster to search a vanity address for an existing wallet by its subwallet number: 2^32 options in about 10 minutes, the key and the mnemonic stay the same (`python3 python/bridge.py --ton-subwallet <public key or address> --custom prefix:ABC`).
 
 ## Contracts (CREATE2 / CREATE3)

@@ -39,6 +39,9 @@
 //! добавка k (как у ethvanity --split-key); ключ адреса знает только заказчик.
 //!   metalvanity-evm --self-test
 //!
+//! Solana (ed25519) — отдельный режим со своим ядром, см. sol.rs:
+//!   metalvanity-evm --sol-target abc:xyz [--sol-target *sub | ?sub ...]
+//!
 //! Вывод — построчный JSON, как у ethvanity:
 //!   {"type":"found","network":"eth","address":"0x...","private_key":"..."}
 //!   {"type":"stats","checked":123456}
@@ -54,6 +57,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use tiny_keccak::{Hasher, Keccak};
+
+mod sol;
 
 const KERNEL: &str = include_str!("kernel.metal");
 const RESEED_SECS: u64 = 30;
@@ -998,13 +1003,21 @@ fn self_test() -> ! {
             println!("{{\"type\":\"self_test\",\"case\":\"{name}\",\"run\":{run},\"matched\":{},\"ok\":true}}", found.len());
         }
     }
+    sol::self_test();
     std::process::exit(0);
 }
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "--self-test-sol") {
+        sol::self_test();
+        std::process::exit(0);
+    }
     if args.iter().any(|a| a == "--self-test") {
         self_test();
+    }
+    if args.iter().any(|a| a == "--sol-target") {
+        sol::main(&args);
     }
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let mut contains = Contains::none();

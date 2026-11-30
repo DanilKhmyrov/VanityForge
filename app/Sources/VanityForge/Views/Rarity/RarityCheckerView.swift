@@ -126,12 +126,13 @@ struct RarityCheckerView: View {
         .frame(maxWidth: 640)
     }
 
-    /// Скорость поиска такой красоты на этом Mac: EVM и TRON — видеокарта, остальное — процессор.
+    /// Скорость поиска такой красоты на этом Mac: EVM, TRON, Bitcoin и Solana — видеокарта, TON — процессор.
     private func speed(for network: String) -> Double {
         switch network {
         case "eth", "trx": return session.lastMeasuredGPUSpeed ?? 90_000_000
         case "btc", "btc1": return 65_000_000  // hash160 на GPU: ~2/3 скорости EVM
-        case "sol": return 70_000
+        case "sol": return session.lastMeasuredSolGPUSpeed
+            ?? (session.lastMeasuredGPUSpeed ?? 90_000_000) * SessionViewModel.solGPUShare
         default: return 120
         }
     }

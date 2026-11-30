@@ -375,6 +375,15 @@ def _engine_address(network: str, key_hex: str, split_key: Optional[str]) -> Opt
         return None
 
 
+def _sol_keypair(seed_hex: str):
+    """Keypair Solana из seed (hex) — пересчитан независимо от движка (solders)."""
+    try:
+        from solders.keypair import Keypair
+        return Keypair.from_seed(bytes.fromhex(seed_hex))
+    except Exception:
+        return None
+
+
 def _pump_eth_engine(cmd: List[str], preset_key: str, result_queue: "mp.Queue", stats_counter, stop_event,
                      split_key: Optional[str] = None) -> None:
     """Запускает ETH-движок с построчным JSON (ethvanity / metalvanity-evm) и
@@ -414,7 +423,15 @@ def _pump_eth_engine(cmd: List[str], preset_key: str, result_queue: "mp.Queue", 
             if network == "eth":
                 address = address.lower()
             private_key = str(payload.get("private_key", ""))
-            if _engine_address(network, private_key, split_key) != address:
+            if network == "sol":
+                # Solana: движок присылает 32-байтный seed; кошельки ждут base58
+                # от seed ++ публичный ключ — так же, как SolanaGenerator.
+                keypair = _sol_keypair(private_key)
+                if keypair is None or str(keypair.pubkey()) != address:
+                    emit({"type": "error", "message": f"engine returned a wrong key for {address}", "fatal": False})
+                    continue
+                private_key = str(keypair)
+            elif _engine_address(network, private_key, split_key) != address:
                 emit({"type": "error", "message": f"engine returned a wrong key for {address}", "fatal": False})
                 continue
             if network in btc.NETWORKS and not split_key:
@@ -584,6 +601,62 @@ def bech32_targets(preset_key: str, custom_pattern: Optional[Tuple[str, str, boo
     return targets if 0 < len(targets) <= MAX_ENGINE_TARGETS else None
 
 
+def sol_targets(preset_key: str, custom_pattern: Optional[Tuple[str, str, bool]]) -> Optional[List[str]]:
+    """Цели для GPU на Solana (base58, адрес целиком): "начало:конец" (конец до
+    10 символов), «*abc» — где угодно, «?abc» — где угодно без учёта регистра.
+    Начало на «1» — это нулевой байт ключа, такое ищется на CPU. None — условие
+    так не выразить."""
+    chars = ALPHABET_CHARS["sol"]
+    valid = lambda s: bool(s) and all(c in chars for c in s)
+    if preset_key == CUSTOM_KEY:
+        if not custom_pattern:
+            return None
+        pattern, mode, case_sensitive = custom_pattern
+        if mode == "contains" and not case_sensitive:
+            folded = all(any(x in chars for x in (c.lower(), c.upper())) for c in pattern)
+            return [f"?{pattern.lower()}"] if folded and 0 < len(pattern) <= 44 else None
+        variants = [pattern] if case_sensitive else _case_variants(pattern, chars)
+        if variants is None:
+            return None
+        variants = [v for v in variants if valid(v)]
+        if mode == "prefix":
+            targets = [f"{v}:" for v in variants if not v.startswith("1") and len(v) <= 44]
+            if len(targets) != len(variants):
+                return None
+        elif mode == "contains":
+            targets = [f"*{v}" for v in variants if len(v) <= 44]
+        elif mode == "suffix":
+            if any(len(v) > 10 for v in variants):
+                return None
+            targets = [f":{v}" for v in variants]
+        else:
+            return None
+        return targets if 0 < len(targets) <= MAX_ENGINE_TARGETS else None
+
+    words = [w for w in patterns.SEARCH_WORDS if valid(w)]
+    alphabet = "".join(sorted(chars))
+    dead = _case_variants("dead", chars) or []
+    by_preset = {
+        # «1111111111» в начале — 10 нулевых байт ключа: не бывает.
+        "prefix10": [f"{c * 10}:" for c in alphabet if c != "1"],
+        "suffix10": [f":{c * 10}" for c in alphabet],
+        "word": [f"{w}:" for w in words if not w.startswith("1")] + [f":{w}" for w in words if len(w) <= 10],
+        "deadprefixsuffix": [f"{a}:{b}" for a in dead for b in dead],
+    }
+    if preset_key == "all":
+        # dead…dead — 256 пар написаний; тут хватит начала (надмножество, точное
+        # условие проверяет предикат), иначе целей больше, чем принимает движок.
+        rest = {t for key, group in by_preset.items() if key != "deadprefixsuffix" for t in group}
+        targets = sorted(rest | {f"{a}:" for a in dead})
+    else:
+        targets = by_preset.get(preset_key) or []
+    if preset_key in ("word", "all") and any(len(w) > 10 for w in words):
+        # Длинные слова в конце GPU не умеет — тогда только начало и только
+        # пресет word: остальное (концы длиннее 10) проверит CPU-поиск.
+        return None
+    return targets if 0 < len(targets) <= MAX_ENGINE_TARGETS else None
+
+
 def gpu_limit_args(args: List[str]) -> Tuple[str, ...]:
     """--gpu-load / --max-speed из аргументов bridge.py — как есть передаются GPU-движкам."""
     out: List[str] = []
@@ -622,6 +695,15 @@ def metal_eth_worker(binary_path: str, eth_targets: Optional[List[str]], trx_tar
     for target in trx_targets or []:
         cmd += ["--tron-target", target]
     _pump_eth_engine(cmd, preset_key, result_queue, stats_counter, stop_event, split_key=split_key)
+
+
+def metal_sol_worker(binary_path: str, targets: List[str], preset_key: str, result_queue: "mp.Queue",
+                     stats_counter, stop_event, gpu_limits: Tuple[str, ...] = ()) -> None:
+    """Solana на видеокарте: тот же движок в режиме ed25519 (--sol-target)."""
+    cmd = [binary_path] + list(gpu_limits)
+    for target in targets:
+        cmd += ["--sol-target", target]
+    _pump_eth_engine(cmd, preset_key, result_queue, stats_counter, stop_event)
 
 
 def fake_found_worker(networks: List[str], preset_key: str, result_queue: "mp.Queue",
@@ -720,6 +802,7 @@ def generate_vanity_json(networks: List[str], preset_key: str,
     gpu_trx_targets: Optional[List[str]] = None
     gpu_btc_targets: Optional[List[str]] = None   # bc1q…
     gpu_btc1_targets: Optional[List[str]] = None  # 1…
+    gpu_sol_targets: Optional[List[str]] = None
     if not fake_found_interval and engine_pref != "cpu":
         if "eth" in networks:
             gpu_eth_targets = eth_hex_targets(preset_key, custom_pattern, allow_contains=True)
@@ -729,14 +812,18 @@ def generate_vanity_json(networks: List[str], preset_key: str,
             gpu_btc_targets = bech32_targets(preset_key, custom_pattern)
         if "btc1" in networks:
             gpu_btc1_targets = tron_targets(preset_key, custom_pattern, lead="1")
-        if gpu_eth_targets or gpu_trx_targets or gpu_btc_targets or gpu_btc1_targets or avatar_spec:
+        if "sol" in networks and not split_key and not avatar_spec:
+            gpu_sol_targets = sol_targets(preset_key, custom_pattern)
+        if gpu_eth_targets or gpu_trx_targets or gpu_btc_targets or gpu_btc1_targets or gpu_sol_targets or avatar_spec:
             gpu_path = find_gpu_eth()
         if not gpu_path:
-            gpu_eth_targets = gpu_trx_targets = gpu_btc_targets = gpu_btc1_targets = None
+            gpu_eth_targets = gpu_trx_targets = gpu_btc_targets = gpu_btc1_targets = gpu_sol_targets = None
     gpu_nets = [n for n, t in (("eth", gpu_eth_targets), ("trx", gpu_trx_targets),
                                ("btc", gpu_btc_targets), ("btc1", gpu_btc1_targets)) if t]
     if avatar_spec and gpu_path:
         gpu_nets = ["eth"]
+    # Solana — отдельный процесс того же движка (своё ядро, ed25519).
+    sol_on_gpu = bool(gpu_sol_targets)
     # Улов — про адреса EVM: при поиске только Bitcoin он заставил бы GPU
     # считать ещё и keccak, а это −30% скорости.
     with_bycatch = with_bycatch and bool({"eth", "trx"} & set(gpu_nets))
@@ -753,13 +840,13 @@ def generate_vanity_json(networks: List[str], preset_key: str,
         # Подстрока / не-hex паттерн: обычная CPU-генерация с полной
         # Python-проверкой предиката, она матчит любой режим корректно.
 
-    accelerated = set(gpu_nets) | ({"eth"} if eth_tool_path else set())
+    accelerated = set(gpu_nets) | ({"eth"} if eth_tool_path else set()) | ({"sol"} if sol_on_gpu else set())
     eth_accelerated = bool(accelerated)
     cpu_nets = [n for n in networks if n not in accelerated]
     gpu_info = {
         "available": eth_accelerated,
         "path": gpu_path or eth_tool_path,
-        "tool": "metal" if gpu_nets else eth_tool_name,
+        "tool": "metal" if gpu_nets or sol_on_gpu else eth_tool_name,
     }
 
     result_queue: Queue = mp.Queue()
@@ -786,6 +873,12 @@ def generate_vanity_json(networks: List[str], preset_key: str,
             t = threading.Thread(target=metal_eth_worker, daemon=True, args=(
                 gpu_path, gpu_eth_targets, gpu_trx_targets, preset_key, result_queue, stats_counter,
                 stop_event, gpu_limits, split_key, avatar_spec, with_bycatch, gpu_btc1_targets, gpu_btc_targets))
+            t.start()
+            procs.append(t)
+            effective_workers += 1
+        if sol_on_gpu:
+            t = threading.Thread(target=metal_sol_worker, daemon=True, args=(
+                gpu_path, gpu_sol_targets, preset_key, result_queue, stats_counter, stop_event, gpu_limits))
             t.start()
             procs.append(t)
             effective_workers += 1

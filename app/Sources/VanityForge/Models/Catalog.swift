@@ -107,7 +107,8 @@ final class AppCatalog {
                     let end = pow(alphabet, -Double(word.count))
                     // Начало TRON-адреса — не случайные символы (всегда «T» и узкий
                     // выбор второго), поэтому для него — точная доля.
-                    let start = net == "trx" ? Self.tronPrefixProbability(word, caseSensitive: true) : end
+                    let start = net == "trx" ? Self.tronPrefixProbability(word, caseSensitive: true)
+                        : net == "sol" ? Self.solPrefixProbability(word, caseSensitive: true) : end
                     return sum + start + end
                 }
             worst = max(worst, probability)
@@ -152,6 +153,9 @@ final class AppCatalog {
         if network == "trx", mode == .prefix {
             return ok && Self.tronPrefixProbability(pattern, caseSensitive: caseSensitive) > 0
         }
+        if network == "sol", mode == .prefix {
+            return ok && Self.solPrefixProbability(pattern, caseSensitive: caseSensitive) > 0
+        }
         return ok
     }
 
@@ -160,9 +164,50 @@ final class AppCatalog {
     // а «T1…» или «Ta…» не встречаются вовсе.
     private static let tronMin = "T9yD14Nj9j7xAB4dbGeiX9h8unkKDDv9ZR"
     private static let tronMax = "TZJozAg1ruapycCicgz31GxvYJ1FvTVysk"
-    private static let base58Order = Array("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
+    nonisolated private static let base58Order = Array("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
 
-    private static func base58Value(_ s: String) -> Double {
+    // Адрес Solana — base58 от 32 байт ключа. Без нулевого старшего байта (иначе
+    // в начале «1») это 44 символа от «21…1» до solMax44 или 43 символа от solMin43
+    // до «z…z»: первый символ 44-значного адреса — только 2…J, у 43-значных (~6%)
+    // любой. Поэтому начало на «z» в ~17 раз реже, чем 1/58.
+    nonisolated private static let solMax44 = "JEKNVnkbo3jma5nREBBJCDoXFVeKkD56V3xKrvRmWxFG"   // 2^256 − 1
+    nonisolated private static let solMin43 = "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM"    // 2^248
+
+    /// Доля адресов Solana, начинающихся с prefix (как tronPrefixProbability).
+    nonisolated static func solPrefixProbability(_ prefix: String, caseSensitive: Bool) -> Double {
+        guard !prefix.isEmpty, prefix.count <= 44 else { return 0 }
+        var variants = [""]
+        for c in prefix {
+            let options = caseSensitive
+                ? [c]
+                : Array(Set([Character(c.lowercased()), Character(c.uppercased())]))
+            variants = variants.flatMap { v in options.filter { base58Order.contains($0) }.map { v + String($0) } }
+            if variants.count > 4096 { return 0 }
+        }
+        let ranges = [(44, "2" + String(repeating: "1", count: 43), solMax44),
+                      (43, solMin43, String(repeating: "z", count: 43))]
+        var share = 0.0
+        // «1» в начале — нулевой байт ключа (1/256 на каждую), дальше — грубо 1/58 на символ.
+        for v in variants where v.hasPrefix("1") {
+            let ones = v.prefix(while: { $0 == "1" }).count
+            share += pow(256, -Double(ones)) * pow(58, -Double(v.count - ones))
+        }
+        for (length, minimum, maximum) in ranges where prefix.count <= length {
+            let fill = length - prefix.count
+            let ones = String(repeating: "1", count: fill), zs = String(repeating: "z", count: fill)
+            for v in variants where !v.hasPrefix("1") {
+                let low = v + ones, high = v + zs
+                guard high >= minimum, low <= maximum else { continue }
+                let tail = { (s: String) in base58Value(String(s.dropFirst(v.count))) }
+                let lo = low >= minimum ? base58Value(ones) : tail(minimum)
+                let hi = high <= maximum ? base58Value(zs) : tail(maximum)
+                share += max(0, hi - lo) / pow(2, 256)
+            }
+        }
+        return share
+    }
+
+    nonisolated private static func base58Value(_ s: String) -> Double {
         s.reduce(0.0) { $0 * 58 + Double(base58Order.firstIndex(of: $1) ?? 0) }
     }
 
@@ -206,6 +251,8 @@ final class AppCatalog {
             switch mode {
             case .prefix where net == "trx":
                 probability = Self.tronPrefixProbability(pattern, caseSensitive: caseSensitive)
+            case .prefix where net == "sol":
+                probability = Self.solPrefixProbability(pattern, caseSensitive: caseSensitive)
             case .prefix where net == "btc1":
                 probability = pow(alphabet, -(len - 1))  // ведущая «1» есть у всех
             case .prefix where net == "btc" && pattern.lowercased().hasPrefix("bc1q"):
@@ -225,7 +272,7 @@ final class AppCatalog {
                 let letterCount = Double(pattern.filter { $0.isLetter }.count)
                 probability *= pow(0.5, letterCount)
             }
-            if !caseSensitive, net != "eth", !(net == "trx" && mode == .prefix), let chars = Self.alphabetChars[net] {
+            if !caseSensitive, net != "eth", !((net == "trx" || net == "sol") && mode == .prefix), let chars = Self.alphabetChars[net] {
                 let spellings = pattern.reduce(1.0) { product, c in
                     let options = Set([Character(c.lowercased()), Character(c.uppercased())]).filter { chars.contains($0) }
                     return product * Double(max(options.count, 1))
