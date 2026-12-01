@@ -65,6 +65,8 @@ struct FoundEvent: Codable, Hashable, Identifiable {
     let matchedDesc: [String]
     let conditionsStr: String
     let foundWords: [String]
+    /// Куски адреса, совпавшие с условиями (серии, слова, текст) — для подсветки.
+    let highlights: [String]?
     let filepath: String
     let foundAt: String
     /// Только для режима CREATE2: вместо приватного ключа — salt и параметры
@@ -101,6 +103,7 @@ struct FoundEvent: Codable, Hashable, Identifiable {
         case matchedDesc = "matched_desc"
         case conditionsStr = "conditions_str"
         case foundWords = "found_words"
+        case highlights
         case filepath
         case foundAt = "found_at"
         case salt
@@ -171,34 +174,27 @@ struct ErrorEvent: Codable, Hashable {
     let fatal: Bool
 }
 
-struct PresetItem: Codable, Hashable, Identifiable {
-    let key: String
-    let description: String
-    let rarity1In: UInt64?
-    var id: String { key }
-
-    enum CodingKeys: String, CodingKey {
-        case key
-        case description
-        case rarity1In = "rarity_1_in"
-    }
-}
-
 struct PresetsEvent: Codable, Hashable {
     let networkOrder: [String]
     let networks: [String: String]
-    let presetsByNetwork: [String: [PresetItem]]
     let alphabetSizes: [String: Int]
     let bodyLengths: [String: Int]
+    /// Шаблоны условий по сетям — спецификации правил (rules.TEMPLATES).
+    let templates: [String: [String]]
+    /// Популярные слова по сетям (rules.WORDS).
+    let words: [String: [String]]
+    let bycatchDefaults: [String: BycatchDefaults]
     let defaultWords: [String]
     let bycatchWords: [BycatchWord]?
 
     enum CodingKeys: String, CodingKey {
         case networkOrder = "network_order"
         case networks
-        case presetsByNetwork = "presets_by_network"
         case alphabetSizes = "alphabet_sizes"
         case bodyLengths = "body_lengths"
+        case templates
+        case words
+        case bycatchDefaults = "bycatch_defaults"
         case defaultWords = "default_words"
         case bycatchWords = "bycatch_words"
     }

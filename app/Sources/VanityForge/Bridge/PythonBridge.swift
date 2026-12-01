@@ -40,12 +40,13 @@ final class PythonBridge {
 
     var isRunning: Bool { process?.isRunning ?? false }
 
-    func start(networks: [String], preset: String, fakeFoundInterval: Double? = nil, workerCount: Int? = nil,
-               customPattern: (text: String, mode: CustomPatternMode, caseSensitive: Bool)? = nil,
-               language: AppLanguage = .ru, words: [String]? = nil, splitKey: String? = nil,
+    /// Поиск кошельков: rules — условия по сетям (спецификации SearchRule),
+    /// bycatch — улов по сетям: серия от run одинаковых (0 — без серий) и слова.
+    func start(networks: [String], rules: [String: [String]], fakeFoundInterval: Double? = nil, workerCount: Int? = nil,
+               language: AppLanguage = .ru, splitKey: String? = nil,
                useGPU: Bool = true, gpuLoad: Int = 100, avatarSpec: String? = nil,
-               bycatch: Bool = false) -> AsyncStream<BridgeEvent> {
-        var arguments = [networks.joined(separator: ","), preset, "--lang", language.rawValue,
+               bycatch: [String: (run: Int, words: [String])] = [:]) -> AsyncStream<BridgeEvent> {
+        var arguments = [networks.joined(separator: ","), "--lang", language.rawValue,
                          "--engine", useGPU ? "auto" : "cpu"]
         if gpuLoad < 100 { arguments += ["--gpu-load", String(gpuLoad)] }
         if let interval = fakeFoundInterval {
@@ -54,23 +55,23 @@ final class PythonBridge {
         if let workerCount {
             arguments += ["--workers", String(workerCount)]
         }
-        if let customPattern {
-            arguments += ["--custom", "\(customPattern.mode.rawValue):\(customPattern.text)"]
-            if customPattern.caseSensitive {
-                arguments += ["--custom-case"]
+        for net in networks {
+            for spec in rules[net] ?? [] {
+                arguments += ["--rule", "\(net):\(spec)"]
             }
         }
-        if let words, !words.isEmpty {
-            arguments += ["--words", words.joined(separator: ",")]
+        for net in networks {
+            guard let config = bycatch[net] else { continue }
+            arguments += ["--catch", "\(net):\(config.run)"]
+            for word in config.words {
+                arguments += ["--catch-word", "\(net):\(word)"]
+            }
         }
         if let splitKey {
             arguments += ["--split-key", splitKey]
         }
         if let avatarSpec {
             arguments += ["--avatar", avatarSpec]
-        }
-        if bycatch {
-            arguments += ["--bycatch"]
         }
         return run(arguments: arguments, language: language)
     }

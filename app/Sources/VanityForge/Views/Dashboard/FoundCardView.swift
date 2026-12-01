@@ -499,32 +499,22 @@ struct FoundCardView: View {
             if run >= 4 { add(bodyChars.count - run, run) }
         }
 
-        var words = event.foundWords.map { $0.lowercased() }
+        // Совпавшие куски приходят из bridge.py (rules.highlight_parts): серии,
+        // слова, текст своих условий — подсвечиваем их на краю или внутри адреса.
+        var words = (event.highlights ?? event.foundWords).map { $0.lowercased() }
         if let bycatch = event.bycatch { words.append(bycatch.text.lowercased()) }
         if isJazziconFind, let prefix = session.jazziconPrefix { words.append(prefix) }
-        if event.matched.contains("deadprefixsuffix") { words.append("dead") }
-        if event.matched.contains("pump") { words.append("pump") }
-        if event.matched.contains("solana") { words.append("solana") }
-        if event.matched.contains(SessionViewModel.customPresetKey) {
-            let pattern = session.customPatternText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !pattern.isEmpty {
-                switch session.customPatternMode {
-                case .prefix: if body.hasPrefix(pattern) { add(0, pattern.count) }
-                case .suffix: if body.hasSuffix(pattern) { add(bodyChars.count - pattern.count, pattern.count) }
-                case .contains:
-                    if let range = body.range(of: pattern) {
-                        add(body.distance(from: body.startIndex, to: range.lowerBound), pattern.count)
-                    }
-                }
-            }
-        }
         if event.isContract, session.create2Goal == .prefix {
             let wanted = Create2Math.strip(session.create2Prefix).lowercased()
             if !wanted.isEmpty, body.hasPrefix(wanted) { add(0, wanted.count) }
         }
         for word in words where !word.isEmpty {
-            if body.hasPrefix(word) { add(0, word.count) }
-            if body.hasSuffix(word) { add(bodyChars.count - word.count, word.count) }
+            let atStart = body.hasPrefix(word), atEnd = body.hasSuffix(word)
+            if atStart { add(0, word.count) }
+            if atEnd { add(bodyChars.count - word.count, word.count) }
+            if !atStart, !atEnd, let range = body.range(of: word) {
+                add(body.distance(from: body.startIndex, to: range.lowerBound), word.count)
+            }
         }
         return ranges
     }

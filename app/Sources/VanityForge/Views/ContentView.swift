@@ -49,7 +49,7 @@ struct ContentView: View {
         .frame(minWidth: 1000, minHeight: 680)
         .task {
             if !catalog.isLoaded { await catalog.load(lang: session.language) }
-            session.initializeWordsIfNeeded()
+            session.initializeRulesIfNeeded()
         }
     }
 

@@ -295,11 +295,37 @@ struct Contains {
     eth: Vec<Vec<u8>>,
     tron: Vec<Vec<u8>>,
     tron_folded: Vec<Vec<u8>>,
+    /// «=N»: N одинаковых символов подряд где угодно (полубайты EVM / цифры base58).
+    eth_runs: Vec<usize>,
+    tron_runs: Vec<usize>,
+}
+
+/// Элемент секции «содержит» для ядра: символы и флаги (FOLDED — без учёта
+/// регистра, RUN — серия; у серии вместо символов n нулей, важна только длина).
+type ContainsItem = (Vec<u8>, u32);
+const FOLDED: u32 = 1 << 16;
+const RUN: u32 = 1 << 17;
+
+/// Самая длинная серия одинаковых элементов.
+fn longest_run<T: PartialEq>(items: &[T]) -> usize {
+    let (mut best, mut cur) = (0, 0);
+    for i in 0..items.len() {
+        cur = if i > 0 && items[i] == items[i - 1] { cur + 1 } else { 1 };
+        best = best.max(cur);
+    }
+    best
 }
 
 impl Contains {
     fn none() -> Contains {
-        Contains { eth: Vec::new(), tron: Vec::new(), tron_folded: Vec::new() }
+        Contains { eth: Vec::new(), tron: Vec::new(), tron_folded: Vec::new(), eth_runs: Vec::new(), tron_runs: Vec::new() }
+    }
+
+    fn parse_run(raw: &str, max: usize) -> usize {
+        match raw.parse::<usize>() {
+            Ok(n) if (2..=max).contains(&n) => n,
+            _ => fail(&format!("run target must be =2..={max}")),
+        }
     }
 
     fn parse_eth(raw: &str) -> Vec<u8> {
@@ -329,12 +355,12 @@ impl Contains {
         }
     }
 
-    /// Секции конфигурации ядра: длина и по символу на байт.
-    fn words(items: &[(Vec<u8>, bool)], stride: usize) -> Vec<u32> {
+    /// Секции конфигурации ядра: длина с флагами и по символу на байт.
+    fn words(items: &[ContainsItem], stride: usize) -> Vec<u32> {
         let mut out = vec![items.len() as u32];
-        for (item, folded) in items {
+        for (item, flags) in items {
             let mut w = vec![0u32; stride];
-            w[0] = item.len() as u32 | if *folded { 1 << 16 } else { 0 };
+            w[0] = item.len() as u32 | flags;
             for (j, &v) in item.iter().enumerate() {
                 w[1 + j / 4] |= (v as u32) << (8 * (j % 4));
             }
@@ -345,6 +371,9 @@ impl Contains {
 
     fn eth_matches(&self, address: &[u8; 20]) -> bool {
         let hex = to_hex(address);
+        if self.eth_runs.iter().any(|&n| longest_run(hex.as_bytes()) >= n) {
+            return true;
+        }
         self.eth.iter().any(|n| {
             let needle: String = n.iter().map(|&d| char::from_digit(d as u32, 16).unwrap()).collect();
             hex.contains(&needle)
@@ -352,6 +381,11 @@ impl Contains {
     }
 
     fn tron_matches(&self, address: &str) -> bool {
+        // Ядро смотрит на 34 цифры: у 33-значного адреса (Bitcoin 1…) впереди ещё «1».
+        let padded = format!("{}{address}", "1".repeat(TRON_LEN.saturating_sub(address.len())));
+        if self.tron_runs.iter().any(|&n| longest_run(padded.as_bytes()) >= n) {
+            return true;
+        }
         let lower = address.to_lowercase();
         self.tron.iter().any(|d| {
             let needle: String = d.iter().map(|&x| B58[x as usize] as char).collect();
@@ -362,8 +396,15 @@ impl Contains {
         })
     }
 
-    fn tron_section(&self) -> Vec<(Vec<u8>, bool)> {
-        self.tron.iter().map(|d| (d.clone(), false)).chain(self.tron_folded.iter().map(|d| (d.clone(), true))).collect()
+    fn tron_section(&self) -> Vec<ContainsItem> {
+        self.tron.iter().map(|d| (d.clone(), 0))
+            .chain(self.tron_folded.iter().map(|d| (d.clone(), FOLDED)))
+            .chain(self.tron_runs.iter().map(|&n| (vec![0; n], RUN)))
+            .collect()
+    }
+
+    fn eth_section(&self) -> Vec<ContainsItem> {
+        self.eth.iter().map(|n| (n.clone(), 0)).chain(self.eth_runs.iter().map(|&n| (vec![0; n], RUN))).collect()
     }
 }
 
@@ -584,7 +625,7 @@ fn btc_bech32_address(h160: &[u8; 20]) -> String {
 
 /// Цель для bc1q…: символы после «bc1q» — в начале, в конце или где угодно.
 struct Bech32Target {
-    mode: u32, // 0 — начало, 1 — конец, 2 — где угодно
+    mode: u32, // 0 — начало, 1 — конец, 2 — где угодно, 3 — серия из symbols.len() где угодно
     symbols: Vec<u8>,
 }
 
@@ -593,6 +634,9 @@ const BECH32_BODY: usize = 38;
 impl Bech32Target {
     fn parse(raw: &str) -> Bech32Target {
         let raw = raw.to_lowercase();
+        if let Some(n) = raw.strip_prefix('=') {
+            return Bech32Target { mode: 3, symbols: vec![0; Contains::parse_run(n, BECH32_BODY)] };
+        }
         let (mode, text) = if let Some(rest) = raw.strip_prefix('*') {
             (2, rest.to_string())
         } else {
@@ -626,6 +670,7 @@ impl Bech32Target {
         match self.mode {
             0 => body.starts_with(&needle),
             1 => body.ends_with(&needle),
+            3 => longest_run(body.as_bytes()) >= self.symbols.len(),
             _ => body.contains(&needle),
         }
     }
@@ -655,8 +700,10 @@ impl Btc {
             .filter(|t| !t.prefix.is_empty() && t.prefix.len() <= TRON_LEN - 1)
             .map(|t| TronTarget { len: TRON_LEN - 1, ..t.clone() })
             .collect();
-        let mut out = vec![(self.legacy.len() + short.len()) as u32];
-        for target in self.legacy.iter().chain(&short) {
+        let mut all: Vec<&TronTarget> = self.legacy.iter().chain(&short).collect();
+        all.sort_by_key(|t| t.suffix.len());
+        let mut out = vec![all.len() as u32];
+        for target in all {
             out.extend(target.words());
         }
         out.extend(Contains::words(&self.legacy_contains.tron_section(), 10));
@@ -744,8 +791,7 @@ impl Gpu {
         for target in tron {
             cfg.extend(target.words());
         }
-        let eth_section: Vec<(Vec<u8>, bool)> = contains.eth.iter().map(|n| (n.clone(), false)).collect();
-        cfg.extend(Contains::words(&eth_section, 11));
+        cfg.extend(Contains::words(&contains.eth_section(), 11));
         cfg.extend(Contains::words(&contains.tron_section(), 10));
         cfg.extend(extra.bycatch.words());
         cfg.extend(Avatar::words(extra.avatar.as_ref()));
@@ -930,9 +976,9 @@ fn self_test() -> ! {
     let btc = |btc: Btc| Extra { btc, ..Extra::none() };
     let cases: [(&str, &[TronTarget], Contains, Extra); 11] = [
         ("tron", &tron, Contains::none(), Extra::none()),
-        ("tron contains", &[], Contains { tron: vec![Contains::parse_tron("abc"), Contains::parse_tron("Zz")], ..Contains::none() }, Extra::none()),
+        ("tron contains", &[], Contains { tron: vec![Contains::parse_tron("abc"), Contains::parse_tron("Zz")], tron_runs: vec![3], ..Contains::none() }, Extra::none()),
         ("tron contains, any case", &[], Contains { tron_folded: vec![Contains::parse_tron_folded("aBc"), Contains::parse_tron_folded("tr")], ..Contains::none() }, Extra::none()),
-        ("evm contains", &[], Contains { eth: vec![Contains::parse_eth("abc"), Contains::parse_eth("0f0")], ..Contains::none() }, Extra::none()),
+        ("evm contains", &[], Contains { eth: vec![Contains::parse_eth("abc"), Contains::parse_eth("0f0")], eth_runs: vec![5], ..Contains::none() }, Extra::none()),
         ("bycatch runs", &[], Contains::none(), Extra { bycatch: Bycatch { run: 3, words: Vec::new() }, ..Extra::none() }),
         // Слова подставляются ниже — из адресов настоящих кандидатов этого прогона.
         ("bycatch words", &[], Contains::none(), Extra::none()),
@@ -941,34 +987,19 @@ fn self_test() -> ! {
         ("btc legacy", &[], Contains::none(), btc(Btc {
             legacy: vec![TronTarget::parse("1A:"), TronTarget::parse(":z"), TronTarget::parse("1Bc:x")], ..Btc::none() })),
         ("btc legacy contains", &[], Contains::none(), btc(Btc {
-            legacy_contains: Contains { tron: vec![Contains::parse_tron("abc")], tron_folded: vec![Contains::parse_tron_folded("Xy")], ..Contains::none() },
+            legacy_contains: Contains { tron: vec![Contains::parse_tron("abc")], tron_folded: vec![Contains::parse_tron_folded("Xy")], tron_runs: vec![3], ..Contains::none() },
             ..Btc::none() })),
         ("btc bech32", &[], Contains::none(), btc(Btc {
-            bech32: vec![Bech32Target::parse("qq:"), Bech32Target::parse(":7l"), Bech32Target::parse("*xyz")], ..Btc::none() })),
+            bech32: vec![Bech32Target::parse("qq:"), Bech32Target::parse(":7l"), Bech32Target::parse("*xyz"), Bech32Target::parse("=4")], ..Btc::none() })),
     ];
-    for (name, tron, contains, extra) in cases.iter() {
-        let keys = Keys::random(threads, batch, None);
-        let mut words_extra = Extra::none();
-        let extra = if *name == "bycatch words" {
-            // Начало одного кандидата и конец другого: GPU должен найти их
-            // (и всё, что случайно совпало по 8 полубайтам, отсеет хост).
-            let address = |t: u32, j: u32| {
-                let hit = Hit { thread: t, run: 1, j, address: [0; 20], network: 2 };
-                to_hex(&eth_address(&keys.public(&secp, &keys.key(&hit))))
-            };
-            let (a, b) = (address(7, 3), address(300, 100));
-            words_extra.bycatch = Bycatch { run: 0, words: vec![Bycatch::parse_word(&a[..9]), Bycatch::parse_word(&b[30..])] };
-            &words_extra
-        } else {
-            extra
-        };
+    let check = |name: &str, keys: &Keys, tron: &[TronTarget], contains: &Contains, extra: &Extra| {
         let gpu = Gpu::new(threads, batch, capacity, &keys.points(), &[], tron, contains, extra);
         for run in 0..2u64 {
             let command = gpu.submit(0);
             let mut found: Vec<String> = gpu
                 .collect(0, &command, run)
                 .iter()
-                .filter_map(|hit| verify(&secp, &keys, hit, &[], tron, contains, extra).map(|(_, a)| a))
+                .filter_map(|hit| verify(&secp, keys, hit, &[], tron, contains, extra).map(|(_, a)| a))
                 .collect();
             let mut expected: Vec<String> = Vec::new();
             for t in 0..threads {
@@ -1005,6 +1036,56 @@ fn self_test() -> ! {
             }
             println!("{{\"type\":\"self_test\",\"case\":\"{name}\",\"run\":{run},\"matched\":{},\"ok\":true}}", found.len());
         }
+    };
+    for (name, tron, contains, extra) in cases.iter() {
+        let keys = Keys::random(threads, batch, None);
+        let mut words_extra = Extra::none();
+        let extra = if *name == "bycatch words" {
+            // Начало одного кандидата и конец другого: GPU должен найти их
+            // (и всё, что случайно совпало по 8 полубайтам, отсеет хост).
+            let address = |t: u32, j: u32| {
+                let hit = Hit { thread: t, run: 1, j, address: [0; 20], network: 2 };
+                to_hex(&eth_address(&keys.public(&secp, &keys.key(&hit))))
+            };
+            let (a, b) = (address(7, 3), address(300, 100));
+            words_extra.bycatch = Bycatch { run: 0, words: vec![Bycatch::parse_word(&a[..9]), Bycatch::parse_word(&b[30..])] };
+            &words_extra
+        } else {
+            extra
+        };
+        check(name, &keys, tron, contains, extra);
+    }
+
+    // Длинные концы и группы целей с одной длиной конца (ядро делит один раз на
+    // группу): цели — из адресов настоящих кандидатов, плюс «N одинаковых в конце».
+    for net in ["tron", "btc legacy"] {
+        let keys = Keys::random(threads, batch, None);
+        let text_of = |t: u32, run: u64, j: u32| -> String {
+            let hit = Hit { thread: t, run, j, address: [0; 20], network: 1 };
+            let public = keys.public(&secp, &keys.key(&hit));
+            if net == "tron" { tron_address(&eth_address(&public)) } else { btc_legacy_address(&hash160(&public)) }
+        };
+        let mut raw: Vec<String> = Vec::new();
+        for (i, k) in (3..=MAX_TRON_SUFFIX).enumerate() {
+            let a = text_of(7 + 50 * i as u32, i as u64 % 2, 3 + i as u32);
+            raw.push(format!(":{}", &a[a.len() - k..]));
+            let b = text_of(400 + i as u32, 1, 100);
+            raw.push(format!("{}:{}", &b[..3], &b[b.len() - k..]));
+        }
+        for &c in B58.iter() {
+            let c = c as char;
+            raw.push(format!(":{}", c.to_string().repeat(2)));
+            raw.push(format!(":{}", c.to_string().repeat(7)));
+        }
+        let mut targets: Vec<TronTarget> = raw.iter().map(|r| TronTarget::parse(r)).collect();
+        targets.sort_by_key(|t| t.suffix.len());
+        let name = format!("{net} suffix groups");
+        if net == "tron" {
+            check(&name, &keys, &targets, &Contains::none(), &Extra::none());
+        } else {
+            let extra = Extra { btc: Btc { legacy: targets, ..Btc::none() }, ..Extra::none() };
+            check(&name, &keys, &[], &Contains::none(), &extra);
+        }
     }
     sol::self_test();
     ton::self_test();
@@ -1036,18 +1117,22 @@ fn main() {
         if w[0] == "--target" {
             if let Some(needle) = w[1].strip_prefix('*') {
                 contains.eth.push(Contains::parse_eth(&needle.to_lowercase()));
+            } else if let Some(n) = w[1].strip_prefix('=') {
+                contains.eth_runs.push(Contains::parse_run(n, 40));
             }
         } else if w[0] == "--tron-target" {
             if let Some(needle) = w[1].strip_prefix('*') {
                 contains.tron.push(Contains::parse_tron(needle));
             } else if let Some(needle) = w[1].strip_prefix('?') {
                 contains.tron_folded.push(Contains::parse_tron_folded(needle));
+            } else if let Some(n) = w[1].strip_prefix('=') {
+                contains.tron_runs.push(Contains::parse_run(n, TRON_LEN));
             }
         }
     }
     let mut patterns: Vec<Pattern> = args
         .windows(2)
-        .filter(|w| w[0] == "--target" && !w[1].starts_with('*'))
+        .filter(|w| w[0] == "--target" && !w[1].starts_with('*') && !w[1].starts_with('='))
         .map(|w| {
             let (pre, suf) = w[1].split_once(':').unwrap_or((w[1].as_str(), ""));
             pattern(pre, suf)
@@ -1058,11 +1143,13 @@ fn main() {
     if !prefix.is_empty() || !suffix.is_empty() {
         patterns.push(pattern(&prefix, &suffix));
     }
-    let tron: Vec<TronTarget> = args
+    let mut tron: Vec<TronTarget> = args
         .windows(2)
-        .filter(|w| w[0] == "--tron-target" && !w[1].starts_with('*') && !w[1].starts_with('?'))
+        .filter(|w| w[0] == "--tron-target" && !w[1].starts_with(['*', '?', '=']))
         .map(|w| TronTarget::parse(&w[1]))
         .collect();
+    // Цели с одинаковой длиной конца — подряд: ядро считает остаток один раз на длину.
+    tron.sort_by_key(|t| t.suffix.len());
     let split_base = value_of("--split-key").map(|raw| {
         let hex = raw.trim().trim_start_matches("0x");
         let bytes: Option<Vec<u8>> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()).collect();
@@ -1082,6 +1169,8 @@ fn main() {
                 btc.legacy_contains.tron.push(Contains::parse_tron(needle));
             } else if let Some(needle) = w[1].strip_prefix('?') {
                 btc.legacy_contains.tron_folded.push(Contains::parse_tron_folded(needle));
+            } else if let Some(n) = w[1].strip_prefix('=') {
+                btc.legacy_contains.tron_runs.push(Contains::parse_run(n, TRON_LEN));
             } else {
                 btc.legacy.push(TronTarget::parse(&w[1]));
             }
@@ -1105,14 +1194,14 @@ fn main() {
     {
         fail("too many bitcoin targets");
     }
-    if patterns.is_empty() && tron.is_empty() && contains.eth.is_empty() && contains.tron_section().is_empty()
+    if patterns.is_empty() && tron.is_empty() && contains.eth_section().is_empty() && contains.tron_section().is_empty()
         && extra.avatar.is_none() && !extra.btc.active()
     {
         eprintln!("usage: metalvanity-evm --target <prefix>:<suffix> [--tron-target <prefix>:<suffix>] [...]");
         std::process::exit(1);
     }
     if patterns.len() > MAX_PATTERNS || tron.len() > MAX_PATTERNS
-        || contains.eth.len() > MAX_PATTERNS || contains.tron_section().len() > MAX_PATTERNS
+        || contains.eth_section().len() > MAX_PATTERNS || contains.tron_section().len() > MAX_PATTERNS
     {
         fail("too many targets");
     }

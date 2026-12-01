@@ -279,11 +279,58 @@ enum L: String {
     case alphabetNoteBtc
     case alphabetNoteBtc1
 
+
+    // MARK: Конструктор условий и улов по сетям
+    case placeStart, placeEnd, placeEdge, placeBoth, placeAnywhere
+    case ruleKindRun, ruleKindText, ruleRunCount, ruleTextPlaceholder, ruleCancel, ruleDelete
+    case ruleExists, ruleNotInNetworks, ruleStartImpossible, ruleSkipsNetworks
+    case conditionsTemplates, conditionsMine, conditionsWords, conditionsAdd, conditionsAddButton, conditionsMore
+    case conditionNoneSelected, conditionNoneForNetwork
+    case wordsEvmLeet
+    case bycatchSettingsTitle, bycatchSettingsHint, bycatchNoNetworks, bycatchRuns, bycatchWordsTitle
+    case bycatchEvery, bycatchNothing, bycatchSlowNote, bycatchReset, bycatchNoneOn, bycatchOnFor
+
     func s(_ lang: AppLanguage) -> String {
         Self.table[self]?[lang] ?? rawValue
     }
 
     private static let table: [L: [AppLanguage: String]] = [
+        .placeStart: [.ru: "Начало", .en: "Start"],
+        .placeEnd: [.ru: "Конец", .en: "End"],
+        .placeEdge: [.ru: "Начало или конец", .en: "Start or end"],
+        .placeBoth: [.ru: "Начало и конец", .en: "Start and end"],
+        .placeAnywhere: [.ru: "Где угодно", .en: "Anywhere"],
+        .ruleKindRun: [.ru: "Одинаковые", .en: "Same chars"],
+        .ruleKindText: [.ru: "Текст", .en: "Text"],
+        .ruleRunCount: [.ru: "Сколько подряд", .en: "How many in a row"],
+        .ruleTextPlaceholder: [.ru: "например Dan", .en: "e.g. Dan"],
+        .ruleCancel: [.ru: "Отмена", .en: "Cancel"],
+        .ruleDelete: [.ru: "Удалить условие", .en: "Delete condition"],
+        .ruleExists: [.ru: "Такое условие уже есть в списке", .en: "This condition is already in the list"],
+        .ruleNotInNetworks: [.ru: "в адресах выбранных сетей так не бывает", .en: "never occurs in the selected networks"],
+        .ruleStartImpossible: [.ru: "Адреса {network} так не начинаются.", .en: "{network} addresses never start like this."],
+        .ruleSkipsNetworks: [.ru: "Для {network} условие не подойдёт.", .en: "Won't apply to {network}."],
+        .conditionsTemplates: [.ru: "Шаблоны сети", .en: "Network presets"],
+        .conditionsMine: [.ru: "Мои условия", .en: "My conditions"],
+        .conditionsWords: [.ru: "Слова из списка", .en: "Words from the list"],
+        .conditionsAdd: [.ru: "Своё условие", .en: "Custom condition"],
+        .conditionsAddButton: [.ru: "Добавить", .en: "Add"],
+        .conditionsMore: [.ru: "и ещё {n}", .en: "and {n} more"],
+        .conditionNoneSelected: [.ru: "Отметьте хотя бы одно условие", .en: "Check at least one condition"],
+        .conditionNoneForNetwork: [.ru: "Для {network} не отмечено ни одного подходящего условия", .en: "No suitable condition is checked for {network}"],
+        .wordsEvmLeet: [.ru: "У EVM слова пишутся hex: o → 0, i и l → 1, s → 5, t → 7, g → 9, z → 2; в base58 нет 0, O, I и l.", .en: "EVM words are written in hex: o → 0, i and l → 1, s → 5, t → 7, g → 9, z → 2; base58 has no 0, O, I or l."],
+        .bycatchSettingsTitle: [.ru: "Что ловить по пути", .en: "What to catch along the way"],
+        .bycatchSettingsHint: [.ru: "Улов — адреса, которые не подходят под условие, но красивы сами по себе. Ненужное снимите, своё добавьте; частота — при текущей скорости.", .en: "Bycatch is addresses that miss the condition but look good on their own. Uncheck what you don't need, add your own; frequency is at the current speed."],
+        .bycatchNoNetworks: [.ru: "Улов есть у EVM, Solana, TRON и Bitcoin на видеокарте.", .en: "Bycatch works for EVM, Solana, TRON and Bitcoin on the GPU."],
+        .bycatchRuns: [.ru: "Одинаковые символы на краю, от", .en: "Same characters at an edge, from"],
+        .bycatchWordsTitle: [.ru: "СЛОВА В НАЧАЛЕ ИЛИ В КОНЦЕ", .en: "WORDS AT THE START OR END"],
+        .bycatchEvery: [.ru: "≈ раз в {t}", .en: "≈ once every {t}"],
+        .bycatchNothing: [.ru: "Ничего не ловится — отметьте серии или слова", .en: "Nothing is caught — enable runs or words"],
+        .bycatchSlowNote: [.ru: "Улов этой сети — дополнительные цели видеокарты: поиск в ней идёт медленнее (у TRON — до ~40%).", .en: "Bycatch here adds GPU targets, so this network is searched slower (TRON: up to ~40%)."],
+        .bycatchReset: [.ru: "Вернуть как было", .en: "Reset to defaults"],
+        .bycatchNoneOn: [.ru: "Для выбранных сетей улов выключен — настройте его кнопкой справа.", .en: "Bycatch is off for the selected networks — set it up with the button on the right."],
+        .bycatchOnFor: [.ru: "Ловит красивые адреса по пути: {networks}. Что именно — кнопка справа.", .en: "Catches pretty addresses along the way: {networks}. What exactly — the button on the right."],
+
         .appSubtitle: [.ru: "Генератор красивых адресов", .en: "Vanity address generator"],
         .sectionNetworks: [.ru: "Сети", .en: "Networks"],
         .sectionCondition: [.ru: "Условие поиска", .en: "Search condition"],
@@ -467,7 +514,7 @@ enum L: String {
         .unitAttemptsPerSec: [.ru: "попыток/с", .en: "tries/s"],
         .bycatchTitle: [.ru: "Попалось по пути", .en: "Caught along the way"],
         .bycatchToggle: [.ru: "Побочный улов", .en: "Bycatch"],
-        .bycatchToggleHint: [.ru: "Видеокарта заодно ловит адреса, которые не подходят под условие, но красивы сами по себе: у EVM — 9+ одинаковых символов на краю или слово вроде deadc0ffee (скорость не падает), у Solana — 6+ одинаковых или слово вроде solana, phantom (−13% скорости).", .en: "The GPU also catches addresses that miss the condition but are pretty on their own: for EVM 9+ identical characters at an edge or a word like deadc0ffee (no speed cost), for Solana 6+ identical characters or a word like solana, phantom (−13% speed)."],
+        .bycatchToggleHint: [.ru: "Видеокарта заодно ловит адреса, которые не подходят под условие, но красивы сами по себе: длинные серии одинаковых символов и слова на краю. Что ловить в каждой сети — кнопка справа.", .en: "The GPU also catches addresses that miss the condition but look good on their own: long runs of the same character and words at an edge. What to catch in each network — the button on the right."],
         .bycatchCount: [.ru: "улов: ", .en: "bycatch: "],
         .bycatchCPUNote: [.ru: "Только на видеокарте", .en: "GPU only"],
         .modeAvatar: [.ru: "Аватарка", .en: "Avatar"],

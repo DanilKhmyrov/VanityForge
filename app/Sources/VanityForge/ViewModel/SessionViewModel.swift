@@ -30,10 +30,6 @@ final class SessionViewModel {
         case stopping
     }
 
-    /// Сентинел-ключ пресета для пользовательского паттерна — держим его в
-    /// UI-состоянии; бэкенду он не передаётся как обычный preset key, вместо
-    /// этого используется отдельный флаг --custom (см. start()).
-    static let customPresetKey = "_custom"
     /// Верхний предел живого списка находок в интерфейсе (не в results/ —
     /// туда бэкенд пишет их всё равно, это только про рендеринг в UI).
     static let maxDisplayedFinds = 150
@@ -73,10 +69,10 @@ final class SessionViewModel {
         didSet { if searchMode != oldValue { saveSettings() } }
     }
     var selectedNetworks: Set<String> = ["eth"]
-    var selectedPreset: String = "all"
     var fakeMode: Bool = false
     var workerCount: Int
 
+    /// Шаблон подкошелька TON — один паттерн (начало, конец или где угодно).
     var customPatternText: String = ""
     var customPatternMode: CustomPatternMode = .prefix
     var customPatternCaseSensitive: Bool = false
@@ -113,7 +109,7 @@ final class SessionViewModel {
     }
     /// Сколько адресов с таким шаблоном в среднем есть среди всех 2^32 подкошельков.
     var tonSubwalletExpectedFinds: Double? {
-        guard tonSubwalletActive, isCustomPreset, let rarity = targetRarity, rarity > 0 else { return nil }
+        guard tonSubwalletActive, let rarity = targetRarity, rarity > 0 else { return nil }
         return Self.tonSubwalletSpace / Double(rarity)
     }
 
@@ -183,9 +179,8 @@ final class SessionViewModel {
         switch searchMode {
         case .contracts: return false
         case .avatar: return willUseGPU
-        // Улов — у EVM (при поиске только Bitcoin его нет: keccak замедлил бы GPU) и у Solana.
+        // Улов — у всех сетей видеокарты; какие ловить и что именно — bycatchSettings.
         case .wallets: return willUseGPU && !splitKeyEnabled && !tonSubwalletActive
-            && !selectedNetworks.isDisjoint(with: ["eth", "trx", "sol"])
         }
     }
 
@@ -206,43 +201,275 @@ final class SessionViewModel {
         Create2Math.rarity(goal: create2Goal, minBytes: create2MinBytes, prefix: create2Prefix)
     }
 
-    /// Слова, которые реально участвуют в поиске условия "word" — объединение
-    /// дефолтных (из patterns.py) и своих (customWords), минус снятые галочки.
-    /// Список дефолтов сам по себе не хранится тут — он приходит из catalog.
-    var selectedWords: Set<String> = []
-    /// Слова, добавленные пользователем поверх дефолтного набора.
+    // MARK: - Условия поиска: шаблоны сетей, свои условия, слова
+
+    /// Отмеченные условия: спецификации правил (шаблоны сетей и свои, см.
+    /// SearchRule) и `wordsKey` — «Слова из списка». Шаблон действует в тех
+    /// выбранных сетях, у которых он есть среди шаблонов; своё условие — во
+    /// всех выбранных сетях, где такое бывает.
+    var checkedRules: Set<String> = []
+    static let wordsKey = "words"
+    /// Свои условия из конструктора, по порядку добавления.
+    var userRules: [String] = []
+    /// Слова, которые пользователь добавил к спискам сетей (как написаны).
     var customWords: [String] = []
+    /// Снятые галочки слов — и из списков сетей, и своих.
+    var offWords: Set<String> = []
 
-    var activeWords: [String] { Array(selectedWords) }
+    struct ConditionRow: Identifiable {
+        let spec: String
+        let rule: SearchRule
+        /// Выбранные сети, в которых условие действует.
+        let networks: [String]
+        let isUser: Bool
+        var id: String { spec }
+    }
 
-    /// Один раз, когда дефолтные слова только пришли из Python (и нет ранее
-    /// сохранённого выбора), включаем их все — разумное стартовое состояние.
-    func initializeWordsIfNeeded() {
-        guard selectedWords.isEmpty, customWords.isEmpty, !catalog.defaultWords.isEmpty else { return }
-        selectedWords = Set(catalog.defaultWords)
+    /// Шаблоны выбранных сетей — без повторов, в порядке сетей.
+    var templateRows: [ConditionRow] {
+        var networksOf: [String: [String]] = [:]
+        var order: [String] = []
+        for net in orderedNetworks {
+            for spec in catalog.templates[net] ?? [] {
+                if networksOf[spec] == nil { order.append(spec) }
+                networksOf[spec, default: []].append(net)
+            }
+        }
+        return order.compactMap { spec in
+            SearchRule(spec: spec).map { ConditionRow(spec: spec, rule: $0, networks: networksOf[spec] ?? [], isUser: false) }
+        }
+    }
+
+    var userRows: [ConditionRow] {
+        let templates = Set(templateRows.map(\.spec))
+        return userRules.filter { !templates.contains($0) }.compactMap { spec in
+            SearchRule(spec: spec).map { rule in
+                ConditionRow(spec: spec, rule: rule,
+                             networks: orderedNetworks.filter { catalog.probability(rule, network: $0) > 0 }, isUser: true)
+            }
+        }
+    }
+
+    func rowRarity(_ row: ConditionRow) -> UInt64? {
+        AppCatalog.rarity(fromProbability: row.networks.map { catalog.probability(row.rule, network: $0) }.max() ?? 0)
+    }
+
+    /// Слова для сети — её список и свои, только те, что бывают в её адресах.
+    func wordsList(for net: String) -> [String] {
+        var out: [String] = []
+        for word in (catalog.words[net] ?? []) + customWords where !out.contains(word) {
+            if catalog.probability(.word(word), network: net) > 0 { out.append(word) }
+        }
+        return out
+    }
+
+    func activeWords(for net: String) -> [String] { wordsList(for: net).filter { !offWords.contains($0) } }
+
+    /// Слова списков выбранных сетей (по порядку сетей), затем свои.
+    var wordChips: [String] {
+        var out: [String] = []
+        for net in orderedNetworks {
+            for word in catalog.words[net] ?? [] where !out.contains(word) { out.append(word) }
+        }
+        for word in customWords where !out.contains(word) { out.append(word) }
+        return out
+    }
+
+    /// Бывает ли слово хоть в одной из выбранных сетей.
+    func wordPossible(_ word: String) -> Bool {
+        orderedNetworks.contains { catalog.probability(.word(word), network: $0) > 0 }
+    }
+
+    var wordsRarity: UInt64? {
+        let p = orderedNetworks.map { net in
+            activeWords(for: net).reduce(0.0) { $0 + catalog.probability(.word($1), network: net) }
+        }.max() ?? 0
+        return AppCatalog.rarity(fromProbability: min(1, p))
+    }
+
+    /// Правила, которые уйдут в поиск по сети: отмеченные шаблоны этой сети,
+    /// свои условия и слова — только те, что в её адресах бывают.
+    func appliedRules(for net: String) -> [SearchRule] {
+        var out: [SearchRule] = []
+        var seen: Set<String> = []
+        func add(_ rule: SearchRule) {
+            guard !seen.contains(rule.spec), catalog.probability(rule, network: net) > 0 else { return }
+            seen.insert(rule.spec)
+            out.append(rule)
+        }
+        for spec in catalog.templates[net] ?? [] where checkedRules.contains(spec) {
+            if let rule = SearchRule(spec: spec) { add(rule) }
+        }
+        for spec in userRules where checkedRules.contains(spec) {
+            if let rule = SearchRule(spec: spec) { add(rule) }
+        }
+        if checkedRules.contains(Self.wordsKey) {
+            for word in activeWords(for: net) { add(.word(word)) }
+        }
+        return out
+    }
+
+    var rulesByNetwork: [String: [String]] {
+        Dictionary(uniqueKeysWithValues: orderedNetworks.map { ($0, appliedRules(for: $0).map(\.spec)) })
+    }
+
+    /// «1 из N» по всем отмеченным условиям на самой «частой» из выбранных сетей.
+    var rulesRarity: UInt64? {
+        let p = orderedNetworks.map { net in
+            appliedRules(for: net).reduce(0.0) { $0 + catalog.probability($1, network: net) }
+        }.max() ?? 0
+        return AppCatalog.rarity(fromProbability: min(1, p))
+    }
+
+    /// Отмеченные строки списка условий — для подписи свёрнутого списка.
+    var checkedRows: [ConditionRow] { (templateRows + userRows).filter { checkedRules.contains($0.spec) } }
+
+    /// Почему поиск по условиям не запустить, или nil.
+    var conditionIssue: String? {
+        guard !orderedNetworks.isEmpty else { return nil }
+        let empty = orderedNetworks.filter { appliedRules(for: $0).isEmpty }
+        guard !empty.isEmpty else { return nil }
+        if empty.count == orderedNetworks.count { return t(.conditionNoneSelected) }
+        let names = empty.map { catalog.networkNames[$0] ?? $0 }.joined(separator: ", ")
+        return t(.conditionNoneForNetwork).replacingOccurrences(of: "{network}", with: names)
+    }
+
+    func toggleRule(_ spec: String) {
+        if checkedRules.contains(spec) { checkedRules.remove(spec) } else { checkedRules.insert(spec) }
+        saveSettings()
+    }
+
+    func addUserRule(_ rule: SearchRule) {
+        if !userRules.contains(rule.spec), !templateRows.contains(where: { $0.spec == rule.spec }) {
+            userRules.append(rule.spec)
+        }
+        checkedRules.insert(rule.spec)
+        saveSettings()
+    }
+
+    func removeUserRule(_ spec: String) {
+        userRules.removeAll { $0 == spec }
+        checkedRules.remove(spec)
+        saveSettings()
+    }
+
+    /// Первый запуск (или настройки до 1.7): отмечаем первый шаблон каждой сети.
+    func initializeRulesIfNeeded() {
+        guard checkedRules.isEmpty, !catalog.templates.isEmpty else { return }
+        checkedRules = Set(catalog.networkOrder.compactMap { catalog.templates[$0]?.first })
     }
 
     func addCustomWord(_ raw: String) {
-        let word = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !word.isEmpty, !customWords.contains(word), !catalog.defaultWords.contains(word) else { return }
-        customWords.append(word)
-        selectedWords.insert(word)
+        let word = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !word.isEmpty, !word.contains(":"), word.count <= SearchRule.maxText else { return }
+        if !customWords.contains(word), !wordChips.contains(word) { customWords.append(word) }
+        offWords.remove(word)
+        checkedRules.insert(Self.wordsKey)
         saveSettings()
     }
 
     func removeCustomWord(_ word: String) {
         customWords.removeAll { $0 == word }
-        selectedWords.remove(word)
+        offWords.remove(word)
         saveSettings()
     }
 
     func toggleWord(_ word: String) {
-        if selectedWords.contains(word) {
-            selectedWords.remove(word)
-        } else {
-            selectedWords.insert(word)
-        }
+        if offWords.contains(word) { offWords.remove(word) } else { offWords.insert(word) }
         saveSettings()
+    }
+
+    // MARK: - Побочный улов по сетям
+
+    /// Настройки улова, которые пользователь менял (остальное — по умолчанию из bycatch.py).
+    var bycatchSettings: [String: BycatchSetting] = [:]
+
+    func bycatchSetting(_ net: String) -> BycatchSetting {
+        if let setting = bycatchSettings[net] { return setting }
+        let defaults = catalog.bycatchDefaults[net]
+        return BycatchSetting(on: defaults?.on ?? false, run: defaults?.run ?? 0)
+    }
+
+    func updateBycatch(_ net: String, _ change: (inout BycatchSetting) -> Void) {
+        var setting = bycatchSetting(net)
+        change(&setting)
+        bycatchSettings[net] = setting
+        saveSettings()
+    }
+
+    func resetBycatch(_ net: String) {
+        bycatchSettings[net] = nil
+        saveSettings()
+    }
+
+    /// Все слова улова сети: по умолчанию и свои.
+    func bycatchWordList(_ net: String) -> [String] {
+        let setting = bycatchSetting(net)
+        var out = catalog.bycatchDefaults[net]?.words ?? []
+        for word in setting.customWords where !out.contains(word) { out.append(word) }
+        return out
+    }
+
+    func bycatchWordOn(_ net: String, _ word: String) -> Bool {
+        let setting = bycatchSetting(net)
+        return !setting.offWords.contains(word) && !setting.offCustom.contains(word)
+    }
+
+    func bycatchActiveWords(_ net: String) -> [String] {
+        bycatchWordList(net).filter { bycatchWordOn(net, $0) && catalog.probability(AppCatalog.bycatchRule($0, network: net), network: net) > 0 }
+    }
+
+    func toggleBycatchWord(_ net: String, _ word: String) {
+        updateBycatch(net) { setting in
+            if setting.customWords.contains(word) {
+                if setting.offCustom.contains(word) { setting.offCustom.remove(word) } else { setting.offCustom.insert(word) }
+            } else if setting.offWords.contains(word) {
+                setting.offWords.remove(word)
+            } else {
+                setting.offWords.insert(word)
+            }
+        }
+    }
+
+    func addBycatchWord(_ net: String, _ raw: String) {
+        let word = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !word.isEmpty, !word.contains(":"), word.count <= SearchRule.maxText,
+              !bycatchWordList(net).contains(word) else { return }
+        updateBycatch(net) { $0.customWords.append(word); $0.on = true }
+    }
+
+    func removeBycatchWord(_ net: String, _ word: String) {
+        updateBycatch(net) { setting in
+            setting.customWords.removeAll { $0 == word }
+            setting.offCustom.remove(word)
+        }
+    }
+
+    /// Сети, у которых улов можно настроить при текущем выборе.
+    var bycatchConfigurableNetworks: [String] {
+        let nets = searchMode == .avatar ? ["eth"] : orderedNetworks
+        return nets.filter { catalog.bycatchDefaults[$0] != nil }
+    }
+
+    /// Сети, где улов пойдёт в этом поиске.
+    var bycatchNetworks: [String] {
+        guard bycatchEnabled, bycatchAvailable else { return [] }
+        return bycatchConfigurableNetworks.filter { net in
+            let setting = bycatchSetting(net)
+            return setting.on && (setting.run >= 2 || !bycatchActiveWords(net).isEmpty)
+        }
+    }
+
+    /// Доля адресов сети, которые попадут в улов.
+    func bycatchProbability(_ net: String) -> Double {
+        let setting = bycatchSetting(net)
+        return catalog.bycatchProbability(run: setting.run, words: bycatchActiveWords(net), network: net)
+    }
+
+    /// Скорость видеокарты для сети — для «≈ раз в …» у улова.
+    func gpuSpeed(for net: String) -> Double {
+        let evm = lastMeasuredGPUSpeed ?? 90_000_000
+        return net == "sol" ? (lastMeasuredSolGPUSpeed ?? evm * Self.solGPUShare) : evm
     }
 
     /// Средняя скорость последнего прогона (только если он шёл ≥10 сек —
@@ -390,17 +617,11 @@ final class SessionViewModel {
             if avatarStyle == .jazzicon { return jazziconSeed == nil ? nil : 1 << 32 }
             return avatarTarget.rarity
         }
-        if isCustomPreset {
+        if tonSubwalletActive {
             return catalog.customPatternRarity(pattern: trimmedCustomPattern, mode: customPatternMode,
                                                networks: selectedNetworks, caseSensitive: customPatternCaseSensitive)
         }
-        return availablePresets.first(where: { $0.key == selectedPreset }).flatMap(presetRarity)
-    }
-
-    /// Редкость пресета; для «Слово из списка» — по реально выбранным словам.
-    func presetRarity(_ preset: PresetItem) -> UInt64? {
-        if preset.key == "word" { return catalog.wordRarity(words: activeWords, networks: selectedNetworks) }
-        return preset.rarity1In
+        return rulesRarity
     }
 
     /// Вероятность, что за уже проверенное число адресов нашлось хотя бы одно
@@ -454,10 +675,6 @@ final class SessionViewModel {
         }
     }
 
-    var availablePresets: [PresetItem] { catalog.presetOptions(for: selectedNetworks) }
-
-    var isCustomPreset: Bool { selectedPreset == Self.customPresetKey }
-
     private var trimmedCustomPattern: String {
         customPatternText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -472,14 +689,12 @@ final class SessionViewModel {
         if searchMode == .avatar { return avatarStyle == .jazzicon ? jazziconSeed != nil : !avatarTarget.isEmpty }
         guard !selectedNetworks.isEmpty else { return false }
         if tonSubwalletActive {
-            return tonSubwalletKeyValid && !fakeMode && isCustomPreset && !trimmedCustomPattern.isEmpty
+            return tonSubwalletKeyValid && !fakeMode && !trimmedCustomPattern.isEmpty
                 && trimmedCustomPattern.count <= 46 && customPatternPossible
                 && trimmedCustomPattern.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
         }
         if splitKeyEnabled { guard splitKeyValid, splitKeyNetworksOK, !fakeMode else { return false } }
-        if isCustomPreset { return !trimmedCustomPattern.isEmpty && customPatternPossible }
-        if selectedPreset == "word" { return !selectedWords.isEmpty }
-        return true
+        return conditionIssue == nil
     }
 
     func toggleNetwork(_ key: String) {
@@ -488,9 +703,6 @@ final class SessionViewModel {
             selectedNetworks.remove(key)
         } else {
             selectedNetworks.insert(key)
-        }
-        if !isCustomPreset && !availablePresets.contains(where: { $0.key == selectedPreset }) {
-            selectedPreset = availablePresets.first?.key ?? "all"
         }
     }
 
@@ -514,6 +726,10 @@ final class SessionViewModel {
         var language: String?
         var selectedWords: [String]?
         var customWords: [String]?
+        var checkedRules: [String]?
+        var userRules: [String]?
+        var offWords: [String]?
+        var bycatchSettings: [String: BycatchSetting]?
         var searchMode: String?
         var splitKeyEnabled: Bool?
         var splitKeyPublic: String?
@@ -547,7 +763,7 @@ final class SessionViewModel {
         guard !isLoadingSettings else { return }
         let settings = PersistedSettings(
             networks: Array(selectedNetworks),
-            preset: selectedPreset,
+            preset: "rules",
             workerCount: workerCount,
             customPatternText: customPatternText,
             customPatternMode: customPatternMode.rawValue,
@@ -561,8 +777,12 @@ final class SessionViewModel {
             speedEstimateAuto: speedEstimateAuto,
             manualSpeedText: manualSpeedText,
             language: language.rawValue,
-            selectedWords: Array(selectedWords),
+            selectedWords: nil,
             customWords: customWords,
+            checkedRules: Array(checkedRules),
+            userRules: userRules,
+            offWords: Array(offWords),
+            bycatchSettings: bycatchSettings,
             searchMode: searchMode.rawValue,
             splitKeyEnabled: splitKeyEnabled,
             splitKeyPublic: splitKeyPublic,
@@ -594,7 +814,6 @@ final class SessionViewModel {
         isLoadingSettings = true
         defer { isLoadingSettings = false }
         if !settings.networks.isEmpty { selectedNetworks = Set(settings.networks) }
-        if !settings.preset.isEmpty { selectedPreset = settings.preset }
         if settings.workerCount > 0 { workerCount = min(settings.workerCount, maxWorkerCount) }
         customPatternText = settings.customPatternText
         if let mode = CustomPatternMode(rawValue: settings.customPatternMode) { customPatternMode = mode }
@@ -614,8 +833,26 @@ final class SessionViewModel {
         speedEstimateAuto = settings.speedEstimateAuto ?? true
         manualSpeedText = settings.manualSpeedText ?? ""
         if let lang = settings.language.flatMap(AppLanguage.init(rawValue:)) { language = lang }
-        if let words = settings.selectedWords { selectedWords = Set(words) }
         customWords = settings.customWords ?? []
+        offWords = Set(settings.offWords ?? [])
+        userRules = settings.userRules ?? []
+        checkedRules = Set(settings.checkedRules ?? [])
+        bycatchSettings = settings.bycatchSettings ?? [:]
+        if settings.checkedRules == nil {
+            // Настройки до конструктора условий: свой паттерн становится своим
+            // условием, «Слово из списка» — словами.
+            let text = settings.customPatternText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if settings.preset == "_custom", !text.isEmpty, !text.contains(":") {
+                let place: RulePlace = settings.customPatternMode == "suffix" ? .end
+                    : settings.customPatternMode == "contains" ? .anywhere : .start
+                let rule = SearchRule(kind: .text, place: place, text: text,
+                                      caseSensitive: settings.customPatternCaseSensitive ?? false)
+                userRules = [rule.spec]
+                checkedRules = [rule.spec]
+            } else if settings.preset == "word" {
+                checkedRules = [Self.wordsKey]
+            }
+        }
         if let mode = settings.searchMode.flatMap(SearchMode.init(rawValue:)) { searchMode = mode }
         splitKeyEnabled = settings.splitKeyEnabled ?? false
         splitKeyPublic = settings.splitKeyPublic ?? ""
@@ -674,9 +911,9 @@ final class SessionViewModel {
         if searchMode == .avatar, avatarStyle == .jazzicon, let prefix = jazziconPrefix {
             // Иконка MetaMask = первые 8 символов адреса: обычный поиск по началу.
             let stream = bridge.start(
-                networks: ["eth"], preset: "all", workerCount: workerCount,
-                customPattern: (prefix, .prefix, false), language: language,
-                useGPU: useGPU, gpuLoad: gpuLoad, bycatch: bycatchEnabled && bycatchAvailable
+                networks: ["eth"], rules: ["eth": [SearchRule(kind: .text, place: .start, text: prefix).spec]],
+                workerCount: workerCount, language: language,
+                useGPU: useGPU, gpuLoad: gpuLoad, bycatch: bycatchArguments
             )
             consume(stream)
             return
@@ -684,9 +921,9 @@ final class SessionViewModel {
 
         if searchMode == .avatar {
             let stream = bridge.start(
-                networks: ["eth"], preset: "all", workerCount: workerCount, language: language,
+                networks: ["eth"], rules: [:], workerCount: workerCount, language: language,
                 useGPU: useGPU, gpuLoad: gpuLoad, avatarSpec: avatarTarget.spec,
-                bycatch: bycatchEnabled && bycatchAvailable
+                bycatch: bycatchArguments
             )
             consume(stream)
             return
@@ -704,20 +941,25 @@ final class SessionViewModel {
 
         let networks = orderedNetworks
         let fake = fakeMode ? 0.8 : nil
-        let customPattern: (text: String, mode: CustomPatternMode, caseSensitive: Bool)? =
-            isCustomPreset ? (trimmedCustomPattern, customPatternMode, customPatternCaseSensitive) : nil
-        let preset = isCustomPreset ? "all" : selectedPreset
-        let words = selectedPreset == "word" ? activeWords : nil
         let stream = bridge.start(
-            networks: networks, preset: preset, fakeFoundInterval: fake,
-            workerCount: workerCount, customPattern: customPattern, language: language, words: words,
+            networks: networks, rules: rulesByNetwork, fakeFoundInterval: fake,
+            workerCount: workerCount, language: language,
             splitKey: splitKeyEnabled ? splitKeyTrimmed : nil, useGPU: useGPU, gpuLoad: gpuLoad,
-            bycatch: bycatchEnabled && bycatchAvailable
+            bycatch: bycatchArguments
         )
         consume(stream)
     }
 
     func saveCreate2Settings() { saveSettings() }
+
+    /// Улов для bridge.py: сеть → (серия, слова); пусто — без улова.
+    private var bycatchArguments: [String: (run: Int, words: [String])] {
+        var out: [String: (run: Int, words: [String])] = [:]
+        for net in bycatchNetworks {
+            out[net] = (bycatchSetting(net).run, bycatchActiveWords(net))
+        }
+        return out
+    }
 
     private func consume(_ stream: AsyncStream<BridgeEvent>) {
         consumeTask = Task { @MainActor [weak self] in

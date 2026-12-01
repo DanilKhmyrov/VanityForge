@@ -360,32 +360,59 @@ private struct JazziconGallery: View {
     }
 }
 
-/// Переключатель побочного улова — в параметрах кошельков и аватарки.
+/// Переключатель побочного улова — в параметрах кошельков и аватарки; что
+/// ловить в каждой сети — в настройках по кнопке рядом.
 struct BycatchToggle: View {
     @Environment(SessionViewModel.self) private var session
+    @State private var showingSettings = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Toggle(isOn: Binding(get: { session.bycatchEnabled }, set: { session.bycatchEnabled = $0 })) {
-                HStack(spacing: 6) {
-                    Label(session.t(.bycatchToggle), systemImage: "sparkles")
-                        .font(.system(size: 12, weight: .medium))
-                    if !session.bycatchAvailable {
-                        Text(session.t(.bycatchCPUNote))
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(Capsule().fill(Color.white.opacity(0.08)))
-                            .foregroundStyle(.tertiary)
+            HStack(spacing: 6) {
+                Toggle(isOn: Binding(get: { session.bycatchEnabled }, set: { session.bycatchEnabled = $0 })) {
+                    HStack(spacing: 6) {
+                        Label(session.t(.bycatchToggle), systemImage: "sparkles")
+                            .font(.system(size: 12, weight: .medium))
+                        if !session.bycatchAvailable {
+                            Text(session.t(.bycatchCPUNote))
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Capsule().fill(Color.white.opacity(0.08)))
+                                .foregroundStyle(.tertiary)
+                        }
                     }
                 }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(session.isRunning || !session.bycatchAvailable)
+
+                Button {
+                    showingSettings = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help(session.t(.bycatchSettingsTitle))
+                .popover(isPresented: $showingSettings, arrowEdge: .trailing) {
+                    BycatchSettingsView()
+                        .environment(session)
+                }
             }
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .disabled(session.isRunning || !session.bycatchAvailable)
-            Text(session.t(.bycatchToggleHint))
+            Text(summary)
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// Где улов пойдёт в этом поиске, или общая подсказка.
+    private var summary: String {
+        guard session.bycatchEnabled, session.bycatchAvailable else { return session.t(.bycatchToggleHint) }
+        let nets = session.bycatchNetworks
+        if nets.isEmpty { return session.t(.bycatchNoneOn) }
+        let names = nets.map { session.catalog.networkNames[$0] ?? $0 }.joined(separator: ", ")
+        return session.t(.bycatchOnFor).replacingOccurrences(of: "{networks}", with: names)
     }
 }

@@ -17,7 +17,7 @@ from typing import List
 
 from eth import ETH
 from networks import NETWORKS
-from patterns import NETWORK_PRESETS, PRESETS, SEARCH_WORDS, contains_word
+import rules
 
 try:
     from web3 import Web3
@@ -37,7 +37,7 @@ def save_result(
     matched: List[str], conditions_str: str,
 ) -> str:
     if len(matched) == 1:
-        folder_name = matched[0]
+        folder_name = matched[0].replace(":", "_").replace("/", "_")
     else:
         folder_name = "combo"
     save_dir = RESULTS_DIR / network_name / folder_name
@@ -74,11 +74,6 @@ def show_result(
         except:
             balance_line = "💰 Balance:    N/A (RPC error)"
 
-    if "word" in matched:
-        found_words = [w for w in SEARCH_WORDS if contains_word(address, w, case_sensitive=False)]
-        if found_words:
-            conditions_str += f" [{', '.join(found_words)}]"
-
     network_full = NETWORKS[network_name].name()
     if network_name == "eth" and _TO_CHECKSUM:
         checksum_addr = _TO_CHECKSUM(address)
@@ -105,14 +100,13 @@ def show_result(
 
 def cpu_worker(
     network_name: str,
-    preset_key: str,
     result_queue: "mp.Queue",
     stats_counter: "mp.Value",
     worker_id: int,
 ):
-    """CPU воркер для сетей без GPU."""
+    """CPU воркер для сетей без GPU: условия — rules.ACTIVE (ставит вызывающий)."""
     network = NETWORKS[network_name]
-    presets = NETWORK_PRESETS.get(network_name, PRESETS)
+    table = rules.ACTIVE.get(network_name, {})
     attempts = 0
 
     while True:
@@ -122,13 +116,8 @@ def cpu_worker(
         except Exception:
             continue
 
-        matched = [
-            name
-            for name, (_, pred) in presets.items()
-            if name != "all" and pred(address)
-        ]
-
-        if matched and (preset_key == "all" or preset_key in matched):
+        matched = [name for name, (_, pred) in table.items() if pred(address)]
+        if matched:
             result_queue.put((network_name, address, private_key, matched, attempts))
 
         if attempts % 1000 == 0:
@@ -170,34 +159,44 @@ def stats_monitor(
 # Main
 # ============================================================
 
-def generate_vanity(networks: List[str], preset_key: str = "all"):
-    if preset_key not in PRESETS:
-        print("Доступные условия:")
-        for k, (desc, _) in PRESETS.items():
-            print(f"  {k:15} - {desc}")
-        return
+def generate_vanity(networks: List[str], condition: str = "all"):
+    """condition — правила rules.py через запятую (run:edge:9,word:Moon) для всех
+    сетей или «all» — шаблоны каждой сети (rules.TEMPLATES)."""
+    if condition == "all":
+        specs = {net: list(rules.TEMPLATES.get(net, [])) for net in networks}
+    else:
+        try:
+            parsed = [rules.parse(s) for s in condition.split(",") if s.strip()]
+        except ValueError as error:
+            print(f"Ошибка: {error}")
+            return
+        specs = {net: [r.spec for r in parsed] for net in networks}
+    rules.install(specs)
 
     # Движки — из bridge.py (импорт здесь: bridge сам импортирует этот модуль).
     import bridge
 
     gpu_path = bridge.find_gpu_eth()
-    gpu_eth = bridge.eth_hex_targets(preset_key, None, allow_contains=True) if "eth" in networks and gpu_path else None
-    gpu_trx = bridge.tron_targets(preset_key, None) if "trx" in networks and gpu_path else None
-    gpu_btc = bridge.bech32_targets(preset_key, None) if "btc" in networks and gpu_path else None
-    gpu_btc1 = bridge.tron_targets(preset_key, None, lead="1") if "btc1" in networks and gpu_path else None
-    gpu_sol = bridge.sol_targets(preset_key, None) if "sol" in networks and gpu_path else None
-    gpu_all = (("eth", gpu_eth), ("trx", gpu_trx), ("btc", gpu_btc), ("btc1", gpu_btc1))
-    ethvanity_path = bridge.find_ethvanity() if "eth" in networks and not gpu_eth else None
-    eth_targets = bridge.eth_hex_targets(preset_key, None) if ethvanity_path else None
-    accelerated = {n for n, t in gpu_all + (("sol", gpu_sol),) if t} | ({"eth"} if eth_targets else set())
+    gpu = {}
+    if gpu_path:
+        for net in networks:
+            if net != "ton" and specs.get(net):
+                found = rules.targets(net, [rules.parse(s) for s in specs[net]])
+                if found:
+                    gpu[net] = found
+    gpu_sol = gpu.pop("sol", None)
+    ethvanity_path = bridge.find_ethvanity() if "eth" in networks and "eth" not in gpu else None
+    eth_targets = rules.targets("eth", [rules.parse(s) for s in specs["eth"]]) if ethvanity_path and specs.get("eth") else None
+    if eth_targets and any(t.startswith(("*", "=")) for t in eth_targets):
+        eth_targets = None
+    accelerated = set(gpu) | ({"sol"} if gpu_sol else set()) | ({"eth"} if eth_targets else set())
     cpu_nets = [n for n in networks if n not in accelerated]
 
-    desc, _ = PRESETS[preset_key]
-    print(f"  Условие: {desc}")
+    print(f"  Условия: {'; '.join(desc for t in rules.ACTIVE.values() for desc, _ in t.values())}")
     print(f"  Сети: {', '.join(NETWORKS[n].name() for n in networks)}")
     print(f"  CPU: {os.cpu_count()} ядер")
-    if any(t for _, t in gpu_all + (("sol", gpu_sol),)):
-        print(f"  Видеокарта: {', '.join(n for n, t in gpu_all + (('sol', gpu_sol),) if t)}")
+    if gpu or gpu_sol:
+        print(f"  Видеокарта: {', '.join(list(gpu) + (['sol'] if gpu_sol else []))}")
     if eth_targets:
         print("  ETH: ethvanity (CPU)")
 
@@ -209,20 +208,19 @@ def generate_vanity(networks: List[str], preset_key: str = "all"):
 
     procs = []
 
-    if any(t for _, t in gpu_all):
+    if gpu:
         t = threading.Thread(target=bridge.metal_eth_worker, daemon=True,
-                             args=(gpu_path, gpu_eth, gpu_trx, preset_key, result_queue, stats_counter, stop_event),
-                             kwargs={"btc_targets": gpu_btc, "btc1_targets": gpu_btc1})
+                             args=(gpu_path, gpu, result_queue, stats_counter, stop_event))
         t.start()
         procs.append(t)
     if gpu_sol:
         t = threading.Thread(target=bridge.metal_sol_worker, daemon=True,
-                             args=(gpu_path, gpu_sol, preset_key, result_queue, stats_counter, stop_event))
+                             args=(gpu_path, gpu_sol, result_queue, stats_counter, stop_event))
         t.start()
         procs.append(t)
     if eth_targets:
         t = threading.Thread(target=bridge.ethvanity_worker, daemon=True,
-                             args=(ethvanity_path, preset_key, result_queue, stats_counter, stop_event, eth_targets))
+                             args=(ethvanity_path, result_queue, stats_counter, stop_event, eth_targets))
         t.start()
         procs.append(t)
 
@@ -230,7 +228,7 @@ def generate_vanity(networks: List[str], preset_key: str = "all"):
     for net in cpu_nets:
         workers = max(1, (os.cpu_count() or 8) // len(cpu_nets))
         for i in range(workers):
-            p = mp.Process(target=cpu_worker, args=(net, preset_key, result_queue, stats_counter, i))
+            p = mp.Process(target=bridge.cpu_worker_with_rules, args=(net, result_queue, stats_counter, i, specs))
             p.start()
             procs.append(p)
 
@@ -271,8 +269,8 @@ def generate_vanity(networks: List[str], preset_key: str = "all"):
 
             found_count += 1
 
-            network_presets = NETWORK_PRESETS.get(network_name, PRESETS)
-            matched_desc = [network_presets[n][0] for n in matched if n in network_presets]
+            table = rules.ACTIVE.get(network_name, {})
+            matched_desc = [table[n][0] for n in matched if n in table]
             conditions_str = "; ".join(matched_desc)
 
             filepath = save_result(network_name, address, private_key, matched, conditions_str)
@@ -308,14 +306,15 @@ def main():
         print("  btc1    - Bitcoin Legacy (1…)")
         print("  all     - Все сети")
         print()
-        print("Условия:")
-        for k, (desc, _) in PRESETS.items():
-            if k != "all":
-                print(f"  {k:15} - {desc}")
+        print("Условия — правила через запятую (без условия — шаблоны каждой сети):")
+        print("  run:<где>:<N>        N одинаковых символов")
+        print("  text:<где>:<текст>   текст (:cs в конце — с учётом регистра)")
+        print("  word:<слово>         слово в начале или в конце")
+        print("  где: start, end, edge (начало или конец), both (и там, и там), anywhere")
         print()
         print("Примеры:")
-        print("  python3 python/main.py eth suffix10   # ETH, на видеокарте")
-        print("  python3 python/main.py eth,trx word   # ETH и Tron, слово из списка")
+        print("  python3 python/main.py eth run:end:10          # ETH, на видеокарте")
+        print("  python3 python/main.py trx run:start:7,word:Moon")
         return
 
     networks_arg = sys.argv[1].lower()

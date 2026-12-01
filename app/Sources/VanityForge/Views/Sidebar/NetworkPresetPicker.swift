@@ -301,161 +301,7 @@ private struct NetworkChip: View {
     }
 }
 
-/// Выпадающее меню условий поиска: свёрнуто показывает только выбранное
-/// условие (список пресетов + описания редкости/времени иначе съедал бы
-/// слишком много вертикального места в сайдбаре), разворачивается по клику.
-private struct ConditionDropdown: View {
-    @Environment(SessionViewModel.self) private var session
-    @Environment(AppCatalog.self) private var catalog
-    @State private var expanded = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                withAnimation(.easeOut(duration: 0.16)) { expanded.toggle() }
-            } label: {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(selectedLabel)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                        if let rarity = session.targetRarity {
-                            HStack(spacing: 5) {
-                                Text("1 : \(Format.compact(rarity, session.language))")
-                                    .font(.system(size: 10, design: .monospaced))
-                                if let eta = session.etaSeconds(forRarity: rarity) {
-                                    Text("· ≈ \(Format.duration(seconds: eta, session.language))")
-                                        .font(.system(size: 10))
-                                }
-                            }
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .bold))
-                        .rotationEffect(.degrees(expanded ? 180 : 0))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(0.05)))
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .disabled(session.isRunning)
-
-            if expanded {
-                VStack(alignment: .leading, spacing: 8) {
-                    SpeedSourceControl()
-
-                    Divider().overlay(Color.white.opacity(0.08))
-
-                    VStack(spacing: 3) {
-                        ForEach(session.availablePresets) { option in
-                            ConditionRow(
-                                description: option.description,
-                                rarity: session.presetRarity(option),
-                                isSelected: session.selectedPreset == option.key
-                            ) {
-                                session.selectedPreset = option.key
-                                withAnimation(.easeOut(duration: 0.16)) { expanded = false }
-                            }
-                        }
-                        ConditionRow(
-                            description: session.t(.customPatternPlaceholderShort),
-                            rarity: nil,
-                            isSelected: session.isCustomPreset
-                        ) {
-                            session.selectedPreset = SessionViewModel.customPresetKey
-                            withAnimation(.easeOut(duration: 0.16)) { expanded = false }
-                        }
-                    }
-                }
-                .padding(10)
-                .elevatedGlass(cornerRadius: 12, intensity: 0.6)
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-
-            if session.isCustomPreset {
-                CustomPatternInput()
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            } else if session.selectedPreset == "word" {
-                WordListInput()
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-        }
-        .animation(.easeOut(duration: 0.18), value: session.isCustomPreset)
-        .animation(.easeOut(duration: 0.18), value: session.selectedPreset == "word")
-    }
-
-    private var selectedLabel: String {
-        if session.isCustomPreset {
-            let text = session.customPatternText.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? session.t(.customPatternPlaceholderShort) : "\(session.t(.customPatternSelected)): \"\(text)\""
-        }
-        return session.availablePresets.first(where: { $0.key == session.selectedPreset })?.description ?? session.t(.selectCondition)
-    }
-}
-
-private struct ConditionRow: View {
-    let description: String
-    let rarity: UInt64?
-    let isSelected: Bool
-    let action: () -> Void
-
-    @Environment(SessionViewModel.self) private var session
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(alignment: .top, spacing: 9) {
-                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
-                    .font(.system(size: 13))
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.white.opacity(0.3))
-                    .padding(.top, 1)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(description)
-                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? .primary : .secondary)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let rarity {
-                        HStack(spacing: 6) {
-                            Text("1 : \(Format.compact(rarity, session.language))")
-                                .font(.system(size: 10, design: .monospaced))
-                            if let eta = session.etaSeconds(forRarity: rarity) {
-                                Text("·")
-                                Label(Format.duration(seconds: eta, session.language), systemImage: "clock")
-                                    .font(.system(size: 10))
-                                    .labelStyle(.titleAndIcon)
-                            }
-                        }
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(hovering ? Color.white.opacity(0.08) : (isSelected ? Color.accentColor.opacity(0.12) : Color.clear))
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.1), value: hovering)
-    }
-}
-
-private struct SpeedSourceControl: View {
+struct SpeedSourceControl: View {
     @Environment(SessionViewModel.self) private var session
 
     var body: some View {
@@ -517,7 +363,8 @@ private struct SpeedSourceControl: View {
     }
 }
 
-private struct CustomPatternInput: View {
+/// Шаблон подкошелька TON: один паттерн — начало, конец или где угодно.
+struct CustomPatternInput: View {
     @Environment(SessionViewModel.self) private var session
     @Environment(AppCatalog.self) private var catalog
 
@@ -626,109 +473,7 @@ private struct CustomPatternInput: View {
     }
 }
 
-private struct WordListInput: View {
-    @Environment(SessionViewModel.self) private var session
-    @Environment(AppCatalog.self) private var catalog
-    @State private var newWordText = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            wordSection(title: session.t(.wordListDefaults), words: catalog.defaultWords, removable: false)
-
-            if !session.customWords.isEmpty {
-                wordSection(title: session.t(.wordListCustom), words: session.customWords, removable: true)
-            }
-
-            HStack(spacing: 6) {
-                TextField(session.t(.wordListAddPlaceholder), text: $newWordText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .padding(.horizontal, 8).padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.05)))
-                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
-                    .onSubmit(addWord)
-                    .disabled(session.isRunning)
-                Button(action: addWord) {
-                    Image(systemName: "plus.circle.fill").font(.system(size: 15))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .disabled(session.isRunning || newWordText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-
-            if session.selectedWords.isEmpty {
-                Text(session.t(.wordListNoneSelected))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.orange)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.top, 2)
-    }
-
-    @ViewBuilder
-    private func wordSection(title: String, words: [String], removable: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title.uppercased())
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(.tertiary)
-                .tracking(0.4)
-            FlowLayout(spacing: 6) {
-                ForEach(words, id: \.self) { word in
-                    WordChip(
-                        word: word,
-                        isSelected: session.selectedWords.contains(word),
-                        removable: removable,
-                        disabled: session.isRunning
-                    ) {
-                        session.toggleWord(word)
-                    } onRemove: {
-                        session.removeCustomWord(word)
-                    }
-                }
-            }
-        }
-    }
-
-    private func addWord() {
-        session.addCustomWord(newWordText)
-        newWordText = ""
-    }
-}
-
-private struct WordChip: View {
-    let word: String
-    let isSelected: Bool
-    let removable: Bool
-    let disabled: Bool
-    let onToggle: () -> Void
-    let onRemove: () -> Void
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Text(word)
-                .font(.system(size: 10.5, design: .monospaced))
-            if removable {
-                Button(action: onRemove) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 9))
-                }
-                .buttonStyle(.plain)
-                .opacity(0.55)
-                .disabled(disabled)
-            }
-        }
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(Capsule().fill(isSelected ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.05)))
-        .overlay(Capsule().strokeBorder(isSelected ? Color.accentColor.opacity(0.5) : Color.white.opacity(0.1), lineWidth: 1))
-        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-        .opacity(disabled ? 0.5 : 1)
-        .contentShape(Capsule())
-        .onTapGesture { if !disabled { onToggle() } }
-    }
-}
-
-private struct AlphabetHintButton: View {
+struct AlphabetHintButton: View {
     let networks: Set<String>
     @Environment(SessionViewModel.self) private var session
     @Environment(AppCatalog.self) private var catalog
@@ -865,9 +610,7 @@ private struct TonSubwalletControl: View {
                 if !session.tonSubwalletKeyTrimmed.isEmpty && !session.tonSubwalletKeyValid {
                     warning(session.t(.tonSubInvalidKey))
                 }
-                if !session.isCustomPreset {
-                    warning(session.t(.tonSubNeedsCustom))
-                } else if let expected = session.tonSubwalletExpectedFinds {
+                if let expected = session.tonSubwalletExpectedFinds {
                     if expected < 0.5 {
                         warning(session.t(.tonSubNone))
                     } else {

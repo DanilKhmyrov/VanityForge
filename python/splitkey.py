@@ -21,7 +21,7 @@ import coincurve
 from Crypto.Hash import keccak
 
 from networks import NETWORKS, base58check_encode
-from patterns import NETWORK_PRESETS, PRESETS
+import rules
 
 NETWORKS_SUPPORTED = ("eth", "trx")
 _G = coincurve.PublicKey.from_secret((1).to_bytes(32, "big"))
@@ -45,27 +45,20 @@ def address_for(network: str, point: coincurve.PublicKey) -> str:
     return base58check_encode(raw, version_byte=0x41)
 
 
-def split_worker(network: str, preset_key: str, result_queue, stats_counter, worker_id: int,
-                 client_pub_hex: str, custom_pattern=None, words=None) -> None:
+def split_worker(network: str, result_queue, stats_counter, worker_id: int,
+                 client_pub_hex: str, specs_by_net=None, lang: str = "ru") -> None:
     """Как main.cpu_worker, только точки — P_заказчика + k·G, а в очередь
     вместо приватного ключа уходит k."""
-    if custom_pattern:
-        from bridge import install_custom_preset
-        pattern, mode, case_sensitive = custom_pattern
-        install_custom_preset(pattern, mode, case_sensitive=case_sensitive)
-    if words is not None:
-        from bridge import install_word_list
-        install_word_list(words)
-
-    presets = NETWORK_PRESETS.get(network, PRESETS)
+    rules.install(specs_by_net or {}, lang)
+    table = rules.ACTIVE.get(network, {})
     base = parse_public_key(client_pub_hex)
     k = int.from_bytes(os.urandom(32), "big") % (coincurve.utils.GROUP_ORDER_INT - 2**40)
     point = coincurve.PublicKey.combine_keys([base, coincurve.PublicKey.from_secret(k.to_bytes(32, "big"))])
     attempts = 0
     while True:
         address = address_for(network, point)
-        matched = [name for name, (_, pred) in presets.items() if name != "all" and pred(address)]
-        if matched and (preset_key == "all" or preset_key in matched):
+        matched = [name for name, (_, pred) in table.items() if pred(address)]
+        if matched:
             result_queue.put((network, address, k.to_bytes(32, "big").hex(), matched, attempts))
         point = coincurve.PublicKey.combine_keys([point, _G])
         k += 1

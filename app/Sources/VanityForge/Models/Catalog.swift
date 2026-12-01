@@ -36,7 +36,11 @@ enum NetworkVisual {
 final class AppCatalog {
     private(set) var networkOrder: [String] = []
     private(set) var networkNames: [String: String] = [:]
-    private(set) var presetsByNetwork: [String: [PresetItem]] = [:]
+    /// Шаблоны условий и популярные слова по сетям, настройки улова по умолчанию —
+    /// из bridge.py (rules.py / bycatch.py), чтобы списки не расходились.
+    private(set) var templates: [String: [String]] = [:]
+    private(set) var words: [String: [String]] = [:]
+    private(set) var bycatchDefaults: [String: BycatchDefaults] = [:]
     /// Размер алфавита адреса и примерная длина "тела" адреса по сети —
     /// приходят из bridge.py (единственный источник истины), нужны только
     /// для мгновенной, посчитанной на лету оценки редкости своего паттерна,
@@ -58,7 +62,9 @@ final class AppCatalog {
         }
         networkOrder = event.networkOrder
         networkNames = event.networks
-        presetsByNetwork = event.presetsByNetwork
+        templates = event.templates
+        words = event.words
+        bycatchDefaults = event.bycatchDefaults
         alphabetSizes = event.alphabetSizes
         bodyLengths = event.bodyLengths
         defaultWords = event.defaultWords
@@ -66,24 +72,10 @@ final class AppCatalog {
         isLoaded = true
     }
 
-    /// Список пресетов, валидных для всех выбранных сетей одновременно
-    /// (пересечение), в порядке первой выбранной сети.
-    func presetOptions(for networks: Set<String>) -> [PresetItem] {
-        guard !networks.isEmpty else { return [] }
-        var commonKeys: Set<String>?
-        for net in networks {
-            let keys = Set((presetsByNetwork[net] ?? []).map(\.key))
-            commonKeys = commonKeys.map { $0.intersection(keys) } ?? keys
-        }
-        guard let referenceNet = networkOrder.first(where: { networks.contains($0) }),
-              let commonKeys else { return [] }
-        return (presetsByNetwork[referenceNet] ?? []).filter { commonKeys.contains($0.key) }
-    }
-
     private static let base58 = Set("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
     /// Символы адреса сети (ETH — в нижнем регистре, так их сравнивает bridge.py):
     /// слово с другими символами не совпадёт никогда и в оценку не входит.
-    private static let alphabetChars: [String: Set<Character>] = [
+    static let alphabetChars: [String: Set<Character>] = [
         "eth": Set("0123456789abcdef"),
         "sol": base58,
         "trx": base58,
@@ -92,32 +84,6 @@ final class AppCatalog {
         "btc": Set("qpzry9x8gf2tvdw0s3jn54khce6mua7l"),
         "btc1": base58,
     ]
-
-    /// «1 из N» для условия «слово в начале или в конце адреса» по выбранным
-    /// словам — на самой частой из выбранных сетей. Оценка из bridge.py
-    /// считается один раз для стандартного списка и выбор слов не учитывает.
-    func wordRarity(words: [String], networks: Set<String>) -> UInt64? {
-        var worst = 0.0
-        for net in networks {
-            let alphabet = Double(alphabetSizes[net] ?? 58)
-            let chars = Self.alphabetChars[net]
-            let probability = words
-                .filter { word in !word.isEmpty && (chars.map { allowed in word.allSatisfy { allowed.contains($0) } } ?? true) }
-                .reduce(0.0) { sum, word in
-                    let end = pow(alphabet, -Double(word.count))
-                    // Начало TRON-адреса — не случайные символы (всегда «T» и узкий
-                    // выбор второго), поэтому для него — точная доля.
-                    let start = net == "trx" ? Self.tronPrefixProbability(word, caseSensitive: true)
-                        : net == "sol" ? Self.solPrefixProbability(word, caseSensitive: true) : end
-                    return sum + start + end
-                }
-            worst = max(worst, probability)
-        }
-        guard worst > 0 else { return nil }
-        let rarity = 1 / worst
-        guard rarity.isFinite, rarity < Double(UInt64.max) else { return nil }
-        return UInt64(rarity)
-    }
 
     /// Оценка «1 из N» для своего паттерна на самой "щедрой" (частой) из
     /// выбранных сетей — то есть худший/самый частый случай, чтобы

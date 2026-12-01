@@ -320,6 +320,19 @@ constant uchar B58_FOLD[58] = {
     31, 32, 33, 34, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34,
 };
 
+// Флаг серии в «содержит»: N одинаковых символов подряд где угодно (длина — N).
+#define CONTAINS_RUN (1u << 17)
+
+template <typename F>
+static inline int longest_run_of(F at, int n) {
+    int best = 1, cur = 1;
+    for (int i = 1; i < n; i++) {
+        cur = at(i) == at(i - 1) ? cur + 1 : 1;
+        best = max(best, cur);
+    }
+    return best;
+}
+
 static inline uint nibble_at(thread const uint *a, int i) {
     uint byte = (a[i >> 3] >> (8 * ((i >> 1) & 3))) & 0xffu;
     return (i & 1) ? (byte & 0xfu) : (byte >> 4);
@@ -570,28 +583,71 @@ static inline void bech32_symbols(thread const uint *H, bool with_checksum, thre
 // Base58Check (TRON, Bitcoin 1…): v — версия ++ 20 байт как 6 слов big-endian.
 // targets: [n] и по 20 слов (начало — диапазон, конец — остатки, см. выше),
 // contains: [m] и по 10 слов.
+
+// Байт i (0..24) числа Base58Check: версия, 20 байт, 4 байта контрольной суммы.
+static inline uint b58check_byte(thread const uint *v, uint chk, int i) {
+    if (i == 0) return v[0] & 0xffu;
+    if (i >= 21) return (chk >> (24 - 8 * (i - 21))) & 0xffu;
+    int j = i - 1;
+    return (v[1 + (j >> 2)] >> (24 - 8 * (j & 3))) & 0xffu;
+}
+
+// Число (25 байт) mod m. Деление 64-битное и на GPU дорогое, поэтому за шаг
+// берётся столько байт, сколько влезает в 64 бита вместе с остатком (m < 2^59).
+static inline ulong b58check_mod(thread const uint *v, uint chk, ulong m) {
+    uint bits = 64 - clz(m);
+    int step = int(min(4u, (64u - bits) / 8u));
+    ulong r = 0;
+    int i = 0;
+    while (i < 25) {
+        int take = min(step, 25 - i);
+        ulong chunk = 0;
+        for (int b = 0; b < take; b++) chunk = (chunk << 8) | b58check_byte(v, chk, i + b);
+        r = ((r << (8 * take)) | chunk) % m;
+        i += take;
+    }
+    return r;
+}
+
+static inline bool in_range6(thread const uint *v, constant uint *tt) {
+    return !(tt[0] & 1u) || (cmp6(v, tt + 2) >= 0 && cmp6(v, tt + 8) <= 0);
+}
+
 static inline bool base58check_hit(thread const uint *v, constant uint *targets, constant uint *contains) {
     uint ntargets = targets[0], ncontains = contains[0];
     bool have_chk = false;
     uint chk = 0;
-    for (uint k = 0; k < ntargets; k++) {
+    // Цели с одной длиной конца хост кладёт подряд, и остаток по 29^k у них общий:
+    // «N одинаковых в конце» — это 58 целей на один остаток. Сначала дешёвые
+    // проверки всей группы (диапазон начала, младшие k бит), потом — одно деление
+    // на группу: так его выполняют разом все потоки SIMD-группы, которым оно нужно,
+    // а не каждый на своей цели по очереди.
+    uint k = 0;
+    while (k < ntargets) {
         constant uint *tt = targets + 1 + k * 20;
-        if ((tt[0] & 1u) && (cmp6(v, tt + 2) < 0 || cmp6(v, tt + 8) > 0)) continue;
-        if (tt[0] & 2u) {
-            if (!have_chk) { chk = tron_checksum(v); have_chk = true; }
-            uint kk = tt[1];
-            if ((chk & ((1u << kk) - 1u)) != tt[14]) continue;
-            ulong m = ulong(tt[17]) | (ulong(tt[18]) << 32);
-            ulong r = 0;
-            for (int i = 0; i < 6; i++) {
-                uint word = v[i];
-                int first = i == 0 ? 3 : 0;   // v[0] — один байт версии
-                for (int b = first; b < 4; b++) r = (r * 256 + ((word >> (24 - 8 * b)) & 0xffu)) % m;
-            }
-            for (int b = 0; b < 4; b++) r = (r * 256 + ((chk >> (24 - 8 * b)) & 0xffu)) % m;
-            if (r != (ulong(tt[15]) | (ulong(tt[16]) << 32))) continue;
+        if (!(tt[0] & 2u)) {
+            if (in_range6(v, tt)) return true;
+            k++;
+            continue;
         }
-        return true;
+        if (!have_chk) { chk = tron_checksum(v); have_chk = true; }
+        ulong m = ulong(tt[17]) | (ulong(tt[18]) << 32);
+        uint end = k;
+        bool need = false;
+        for (; end < ntargets; end++) {
+            constant uint *g = targets + 1 + end * 20;
+            if (!(g[0] & 2u) || (ulong(g[17]) | (ulong(g[18]) << 32)) != m) break;
+            need = need || (in_range6(v, g) && (chk & ((1u << g[1]) - 1u)) == g[14]);
+        }
+        if (need) {
+            ulong r = b58check_mod(v, chk, m);
+            for (uint j = k; j < end; j++) {
+                constant uint *g = targets + 1 + j * 20;
+                if (in_range6(v, g) && (chk & ((1u << g[1]) - 1u)) == g[14]
+                    && r == (ulong(g[15]) | (ulong(g[16]) << 32))) return true;
+            }
+        }
+        k = end;
     }
     if (ncontains == 0) return false;
     if (!have_chk) chk = tron_checksum(v);
@@ -599,10 +655,16 @@ static inline bool base58check_hit(thread const uint *v, constant uint *targets,
     tron_digits(v, chk, digits);
     uchar folded[34];
     for (int i = 0; i < 34; i++) folded[i] = B58_FOLD[digits[i]];
+    int run = -1;
     for (uint k = 0; k < ncontains; k++) {
         constant uint *pt = contains + 1 + k * 10;
         int len = int(pt[0] & 0xffffu);
-        bool fold = (pt[0] >> 16) != 0;
+        if (pt[0] & CONTAINS_RUN) {
+            if (run < 0) run = longest_run_of([&](int i) { return digits[i]; }, 34);
+            if (run >= len) return true;
+            continue;
+        }
+        bool fold = ((pt[0] >> 16) & 1u) != 0;
         for (int pos = 0; pos + len <= 34; pos++) {
             bool same = true;
             for (int j = 0; j < len && same; j++)
@@ -641,9 +703,15 @@ static inline void check(thread const Fe &x, thread const Fe &y, uint t, uint of
             eth_hit = (a[0] & pat[5]) == pat[0] && (a[1] & pat[6]) == pat[1] && (a[2] & pat[7]) == pat[2]
                    && (a[3] & pat[8]) == pat[3] && (a[4] & pat[9]) == pat[4];
         }
+        int eth_run = -1;
         for (uint k = 0; k < nec && !eth_hit; k++) {
             constant uint *pt = eth_contains + 1 + k * 11;
-            int len = int(pt[0]);
+            int len = int(pt[0] & 0xffffu);
+            if (pt[0] & CONTAINS_RUN) {
+                if (eth_run < 0) eth_run = longest_run_of([&](int i) { return nibble_at(a, i); }, 40);
+                eth_hit = eth_run >= len;
+                continue;
+            }
             for (int pos = 0; pos + len <= 40 && !eth_hit; pos++) {
                 bool same = true;
                 for (int j = 0; j < len && same; j++)
@@ -679,6 +747,10 @@ static inline void check(thread const Fe &x, thread const Fe &y, uint t, uint of
         constant uint *pt = bech + 1 + k * 11;
         uint mode = pt[0] & 0xffu;
         int len = int(pt[0] >> 8);
+        if (mode == 3) {
+            if (longest_run_of([&](int i) { return sym[i]; }, 38) >= len) { record(t, offset, packed, 5, cfg, hits, out); return; }
+            continue;
+        }
         int first = mode == 1 ? 38 - len : 0;
         int last = mode == 2 ? 38 - len : first;
         for (int pos = first; pos <= last; pos++) {
