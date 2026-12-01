@@ -247,18 +247,45 @@ struct RuleBuilder: View {
     @State private var place: RulePlace = .start
     @State private var count = 7
     @State private var text = ""
+    /// «Начало и конец»: свой текст в конце; пусто — тот же, что в начале.
+    @State private var endText = ""
     @State private var caseSensitive = false
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var endTrimmed: String { endText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isPair: Bool { kind != .run && place == .both && !endTrimmed.isEmpty && endTrimmed != trimmed }
 
     private var rule: SearchRule? {
         switch kind {
         case .run:
             return .run(place, count)
-        case .text, .word:
-            guard !trimmed.isEmpty, !trimmed.contains(":"), trimmed.count <= SearchRule.maxText else { return nil }
+        case .text, .word, .pair:
+            let valid = { (t: String) in !t.isEmpty && !t.contains(":") && t.count <= SearchRule.maxText }
+            guard valid(trimmed) else { return nil }
+            if isPair {
+                guard valid(endTrimmed) else { return nil }
+                return SearchRule(kind: .pair, place: .both, text: trimmed, caseSensitive: caseSensitive, text2: endTrimmed)
+            }
             return SearchRule(kind: .text, place: place, text: trimmed, caseSensitive: caseSensitive)
         }
+    }
+
+    /// Во сколько раз поиск без учёта регистра быстрее точного написания — по
+    /// первой сети, где регистр важен (у TRON «y» вторым символом не бывает,
+    /// поэтому это не просто число написаний).
+    private var caseSpeedup: Int? {
+        guard kind != .run, let rule else { return nil }
+        var any = rule
+        any.caseSensitive = false
+        var exact = rule
+        exact.caseSensitive = true
+        for net in session.orderedNetworks where !["eth", "btc"].contains(net) {
+            let pExact = catalog.probability(exact, network: net)
+            guard pExact > 0 else { continue }
+            let ratio = Int((catalog.probability(any, network: net) / pExact).rounded())
+            return ratio > 1 ? ratio : nil
+        }
+        return nil
     }
 
     private var possibleNetworks: [String] {
@@ -278,11 +305,11 @@ struct RuleBuilder: View {
 
     /// Почему так не бывает: какие символы не из алфавита или что адрес так не начинается.
     private var issue: String? {
-        guard rule != nil, kind == .text else { return nil }
+        guard rule != nil, kind != .run else { return nil }
         let impossible = session.orderedNetworks.filter { !possibleNetworks.contains($0) }
         guard let net = impossible.first else { return nil }
         let name = catalog.networkNames[net] ?? net
-        let bad = catalog.invalidCharacters(trimmed, network: net, caseSensitive: caseSensitive)
+        let bad = catalog.invalidCharacters(trimmed + (isPair ? endTrimmed : ""), network: net, caseSensitive: caseSensitive)
         var message: String
         if !bad.isEmpty {
             let list = bad.map { "«\($0)»" }.joined(separator: ", ")
@@ -300,7 +327,7 @@ struct RuleBuilder: View {
 
     /// Начало адреса, которое правило не видит, — когда сеть одна и текст в начале.
     private var lead: String? {
-        guard kind == .text, [.start, .edge, .both].contains(place), session.orderedNetworks.count == 1,
+        guard kind != .run, [.start, .edge, .both].contains(place), session.orderedNetworks.count == 1,
               let net = session.orderedNetworks.first, let lead = AppCatalog.leadText[net], !lead.isEmpty else { return nil }
         return lead
     }
@@ -348,32 +375,34 @@ struct RuleBuilder: View {
                 }
                 .foregroundStyle(.secondary)
             } else {
+                if place == .both {
+                    fieldCaption(session.t(.ruleStartField))
+                }
                 HStack(spacing: 6) {
-                    HStack(spacing: 0) {
-                        if let lead {
-                            Text(lead)
-                                .font(.system(size: 12.5, design: .monospaced))
-                                .foregroundStyle(.tertiary)
-                        }
-                        TextField(session.t(.ruleTextPlaceholder), text: $text)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12.5, design: .monospaced))
-                            .onSubmit(add)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 7)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.05)))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+                    textField(lead: lead, placeholder: session.t(.ruleTextPlaceholder), text: $text)
                     AlphabetHintButton(networks: session.selectedNetworks)
                 }
-                if !session.selectedNetworks.isSubset(of: ["eth", "btc"]) || session.selectedNetworks.contains("eth") {
-                    Toggle(isOn: $caseSensitive) {
-                        Text(session.t(.caseSensitiveToggle))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                if place == .both {
+                    fieldCaption(session.t(.ruleEndField))
+                    HStack(spacing: 6) {
+                        textField(lead: nil, placeholder: session.t(.ruleEndPlaceholder), text: $endText)
+                        Color.clear.frame(width: 13, height: 1)
                     }
-                    .toggleStyle(.checkbox)
-                    .controlSize(.small)
+                }
+                if !session.selectedNetworks.isSubset(of: ["btc"]) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Toggle(isOn: $caseSensitive) {
+                            Text(session.t(.ruleCaseToggle))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                        Text(caseHint)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
 
@@ -418,6 +447,38 @@ struct RuleBuilder: View {
     }
 
     private var canAdd: Bool { rule != nil && !possibleNetworks.isEmpty }
+
+    /// Что меняет галочка регистра: сколько написаний подходит без неё.
+    private var caseHint: String {
+        if session.selectedNetworks == ["eth"] { return session.t(.ruleCaseHintEvm) }
+        guard let n = caseSpeedup else { return session.t(.ruleCaseHint) }
+        let key: L = caseSensitive ? .ruleCaseHintOn : .ruleCaseHintOff
+        return session.t(key).replacingOccurrences(of: "{n}", with: "\(n)")
+    }
+
+    private func fieldCaption(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.tertiary)
+    }
+
+    private func textField(lead: String?, placeholder: String, text: Binding<String>) -> some View {
+        HStack(spacing: 0) {
+            if let lead {
+                Text(lead)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+            TextField(placeholder, text: text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5, design: .monospaced))
+                .onSubmit(add)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+    }
 
     private func add() {
         guard canAdd, let rule else { return }

@@ -108,6 +108,16 @@ extension AppCatalog {
             guard let endPart = parts.end, endPart.allSatisfy({ chars.contains($0) }) else { return 0 }
             let start = parts.start.map { startShare($0, network: network) } ?? 0
             return min(1, start + endShare(endPart, network: network))
+        case .pair:
+            // Начало и конец независимы: доли перемножаются.
+            var start = rule
+            start.kind = .text
+            start.place = .start
+            var end = rule
+            end.kind = .text
+            end.place = .end
+            end.text = rule.text2
+            return probability(start, network: network) * probability(end, network: network)
         case .text:
             let text = ruleText(rule, network: network)
             let variants = spellings(text, network: network, caseSensitive: rule.caseSensitive)

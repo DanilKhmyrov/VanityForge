@@ -289,12 +289,22 @@ enum L: String {
     case wordsEvmLeet
     case bycatchSettingsTitle, bycatchSettingsHint, bycatchNoNetworks, bycatchRuns, bycatchWordsTitle
     case bycatchEvery, bycatchNothing, bycatchSlowNote, bycatchReset, bycatchNoneOn, bycatchOnFor
+    case ruleStartField, ruleEndField, ruleEndPlaceholder, ruleCaseToggle, ruleCaseHint, ruleCaseHintOn, ruleCaseHintOff, ruleCaseHintEvm
 
     func s(_ lang: AppLanguage) -> String {
         Self.table[self]?[lang] ?? rawValue
     }
 
     private static let table: [L: [AppLanguage: String]] = [
+        .ruleStartField: [.ru: "В начале", .en: "At the start"],
+        .ruleEndField: [.ru: "В конце", .en: "At the end"],
+        .ruleEndPlaceholder: [.ru: "как в начале", .en: "same as the start"],
+        .ruleCaseToggle: [.ru: "Учитывать регистр", .en: "Case-sensitive"],
+        .ruleCaseHint: [.ru: "Без галочки подходит любое написание (YeLLow, YELLow…) — поиск быстрее.", .en: "Unchecked, any spelling matches (YeLLow, YELLow…) — the search is faster."],
+        .ruleCaseHintOn: [.ru: "Только как написано. Без галочки подошли бы и YELLow, и YeLLoW… — поиск был бы в ~{n} раз быстрее.", .en: "Exactly as written. Unchecked, YELLow, YeLLoW… would match too — a ~{n}× faster search."],
+        .ruleCaseHintOff: [.ru: "Подходит любое написание (YeLLow, YELLow…) — поиск в ~{n} раз быстрее, чем точное.", .en: "Any spelling matches (YeLLow, YELLow…) — ~{n}× faster than the exact one."],
+        .ruleCaseHintEvm: [.ru: "У EVM регистр — это контрольная сумма EIP-55: с галочкой каждая буква a–f ещё в ~2 раза реже.", .en: "In EVM case is the EIP-55 checksum: checked, each letter a–f is ~2× rarer."],
+
         .placeStart: [.ru: "Начало", .en: "Start"],
         .placeEnd: [.ru: "Конец", .en: "End"],
         .placeEdge: [.ru: "Начало или конец", .en: "Start or end"],

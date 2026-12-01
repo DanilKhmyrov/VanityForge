@@ -5,6 +5,7 @@
   run:<где>:<N>          N одинаковых символов подряд
   text:<где>:<текст>     текст; ":cs" в конце — с учётом регистра
   word:<слово>           слово из списка: в начале или в конце, как написано
+  pair:<начало>:<конец>  разный текст в начале и в конце; ":cs" — с учётом регистра
 где: start — в начале, end — в конце, edge — в начале или в конце,
      both — в начале и в конце, anywhere — где угодно.
 
@@ -29,7 +30,7 @@ CHARS = {"eth": HEX, "trx": B58, "sol": B58, "btc1": B58, "btc": BECH32, "ton": 
 LEAD = {"eth": 2, "trx": 1, "sol": 0, "btc1": 1, "btc": 4, "ton": 2}
 LEAD_CHAR = {"trx": "T", "btc1": "1"}
 
-KINDS = ("run", "text", "word")
+KINDS = ("run", "text", "word", "pair")
 WHERES = ("start", "end", "edge", "both", "anywhere")
 MAX_RUN = 24
 MAX_TEXT = 46
@@ -61,9 +62,12 @@ class Rule:
     n: int = 0
     text: str = ""
     case: bool = False
+    text2: str = ""   # у pair — текст в конце
 
     @property
     def spec(self) -> str:
+        if self.kind == "pair":
+            return f"pair:{self.text}:{self.text2}" + (":cs" if self.case else "")
         if self.kind == "run":
             return f"run:{self.where}:{self.n}"
         if self.kind == "word":
@@ -81,6 +85,10 @@ def parse(spec: str) -> Rule:
         return Rule("run", parts[1], n=n)
     if kind == "word" and len(parts) == 2 and 0 < len(parts[1]) <= MAX_TEXT:
         return Rule("word", "edge", text=parts[1])
+    if kind == "pair" and len(parts) in (3, 4) and all(0 < len(x) <= MAX_TEXT for x in parts[1:3]):
+        if len(parts) == 4 and parts[3] != "cs":
+            raise ValueError(f"bad rule: {spec}")
+        return Rule("pair", "both", text=parts[1], text2=parts[2], case=len(parts) == 4)
     if kind == "text" and len(parts) in (3, 4) and parts[1] in WHERES and 0 < len(parts[2]) <= MAX_TEXT:
         if len(parts) == 4 and parts[3] != "cs":
             raise ValueError(f"bad rule: {spec}")
@@ -151,6 +159,18 @@ def _word_parts(network: str, word: str) -> Tuple[Optional[str], Optional[str]]:
     return word, word
 
 
+def _pair_parts(rule: Rule, network: str) -> Tuple[str, str]:
+    """Начало и конец pair так, как их сравнивает matches: без «0x» / «bc1q» в начале."""
+    start, end = rule.text, rule.text2
+    if network == "eth":
+        start = start.lower().removeprefix("0x")
+        end = end.lower()
+    elif network == "btc":
+        start = start.lower().removeprefix("bc1q")
+        end = end.lower()
+    return start, end
+
+
 def matches(rule: Rule, network: str, address: str) -> bool:
     if rule.kind == "run":
         raw = body(network, address, case=False) if network in ("eth", "btc") else body(network, address)
@@ -163,6 +183,11 @@ def matches(rule: Rule, network: str, address: str) -> bool:
         return bool((start and b.startswith(start)) or (end and b.endswith(end)))
     case = rule.case and network != "btc"
     b = body(network, address, case=case)
+    if rule.kind == "pair":
+        start, end = _pair_parts(rule, network)
+        if not case:
+            start, end = start.lower(), end.lower()
+        return b.startswith(start) and b.endswith(end)
     t = rule.text if case else rule.text.lower()
     if network == "btc":
         t = t.removeprefix("bc1q") if rule.where in ("start", "both") else t
@@ -224,6 +249,11 @@ def highlight_parts(rule: Rule, network: str, address: str) -> List[str]:
         if end and low.endswith(end.lower()):
             out.append(raw[-len(end):])
         return out
+    if rule.kind == "pair":
+        start, end = (x.lower() for x in _pair_parts(rule, network))
+        if low.startswith(start) and low.endswith(end):
+            out += [raw[:len(start)], raw[-len(end):]]
+        return out
     t = rule.text.lower().removeprefix("0x") if network == "eth" else rule.text.lower()
     if network == "btc":
         t = t.removeprefix("bc1q")
@@ -282,6 +312,10 @@ def describe(rule: Rule, lang: str = "ru") -> str:
         return f"{rule.n} same chars {where}" if en else f"{rule.n} одинаковых {where}"
     if rule.kind == "word":
         return f"Word «{rule.text}»" if en else f"Слово «{rule.text}»"
+    if rule.kind == "pair":
+        a, b = f"«{rule.text}»", f"«{rule.text2}»"
+        case = " [Aa]" if rule.case else ""
+        return (f"{a} at the start and {b} at the end" if en else f"{a} в начале и {b} в конце") + case
     t = f"«{rule.text}»"
     case = (" [Aa]" if rule.case else "")
     if rule.where == "start":
@@ -377,6 +411,12 @@ def _hex_targets(rule: Rule, out: _Targets) -> bool:
         out.add(f"{h}:")
         out.add(f":{h}")
         return True
+    if rule.kind == "pair":
+        start, end = _pair_parts(rule, "eth")
+        if any(c not in HEX for c in start + end) or len(start) + len(end) > 40:
+            return False
+        out.add(f"{start}:{end}")
+        return True
     t = rule.text.lower().removeprefix("0x")
     if not t or len(t) > 40 or any(c not in HEX for c in t):
         return False
@@ -403,6 +443,14 @@ def _bech32_targets(rule: Rule, out: _Targets) -> bool:
                 out.add(f":{c * n}")
         if rule.where == "anywhere":
             out.add(f"={n}")
+        return True
+    if rule.kind == "pair":
+        # У bc1q цель — либо начало, либо конец: берём более длинную часть
+        # (надмножество, второе проверит matches).
+        start, end = _pair_parts(rule, "btc")
+        if any(c not in BECH32 for c in start + end) or len(start) > 32 or len(end) > 38:
+            return False
+        out.add(f"{start}:" if len(start) >= len(end) else f":{end}")
         return True
     t = rule.text.lower()
     if rule.kind == "text" and rule.where in ("start", "both"):
@@ -462,6 +510,23 @@ def _b58_targets(rule: Rule, network: str, out: _Targets, fold: bool) -> bool:
         if start and start_ok(start):
             out.add(f"{lead}{start}:")
         out.add(end_target(end))
+        return True
+
+    if rule.kind == "pair":
+        starts = _spellings(rule.text, B58, rule.case)
+        ends = _spellings(rule.text2, B58, rule.case)
+        if starts is None or ends is None:
+            return False
+        starts = [v for v in starts if start_ok(v)]
+        if not starts or not ends:
+            return True   # так не бывает — целей нет
+        if len(starts) * len(ends) <= 64 and all(len(v) <= MAX_B58_SUFFIX for v in ends):
+            for a in starts:
+                for b in ends:
+                    out.add(f"{lead}{a}:{b}")
+        else:
+            for a in starts:
+                out.add(f"{lead}{a}:")   # надмножество: конец проверит matches()
         return True
 
     text = rule.text

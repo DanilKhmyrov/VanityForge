@@ -2,10 +2,11 @@ import Foundation
 
 /// Условие поиска из конструктора — то же правило, что и в python/rules.py.
 /// Спецификация (она же ключ): `run:<где>:<N>`, `text:<где>:<текст>[:cs]`,
-/// `word:<слово>`. Правило смотрит на адрес без того, что есть у каждого адреса
+/// `word:<слово>`, `pair:<начало>:<конец>[:cs]`. Правило смотрит на адрес без того, что есть у каждого адреса
 /// сети: «0x», «T» у TRON, «1» у Bitcoin 1…, «bc1q», «UQ»/«EQ» у TON.
 enum RuleKind: String, Codable, CaseIterable, Identifiable {
-    case run, text, word
+    /// pair — разный текст в начале (text) и в конце (text2).
+    case run, text, word, pair
     var id: String { rawValue }
 }
 
@@ -30,6 +31,8 @@ struct SearchRule: Hashable, Identifiable {
     var n: Int = 0
     var text: String = ""
     var caseSensitive: Bool = false
+    /// У pair — текст в конце.
+    var text2: String = ""
 
     static let maxRun = 24
     static let maxText = 46
@@ -40,6 +43,7 @@ struct SearchRule: Hashable, Identifiable {
         switch kind {
         case .run: return "run:\(place.rawValue):\(n)"
         case .word: return "word:\(text)"
+        case .pair: return "pair:\(text):\(text2)" + (caseSensitive ? ":cs" : "")
         case .text: return "text:\(place.rawValue):\(text)" + (caseSensitive ? ":cs" : "")
         }
     }
@@ -47,12 +51,14 @@ struct SearchRule: Hashable, Identifiable {
     static func run(_ place: RulePlace, _ n: Int) -> SearchRule { SearchRule(kind: .run, place: place, n: n) }
     static func word(_ text: String) -> SearchRule { SearchRule(kind: .word, text: text) }
 
-    init(kind: RuleKind, place: RulePlace = .edge, n: Int = 0, text: String = "", caseSensitive: Bool = false) {
+    init(kind: RuleKind, place: RulePlace = .edge, n: Int = 0, text: String = "", caseSensitive: Bool = false,
+         text2: String = "") {
         self.kind = kind
         self.place = place
         self.n = n
         self.text = text
         self.caseSensitive = caseSensitive
+        self.text2 = text2
     }
 
     init?(spec: String) {
@@ -66,6 +72,11 @@ struct SearchRule: Hashable, Identifiable {
         case .word:
             guard parts.count == 2, !parts[1].isEmpty, parts[1].count <= Self.maxText else { return nil }
             self.init(kind: .word, text: parts[1])
+        case .pair:
+            guard parts.count == 3 || (parts.count == 4 && parts[3] == "cs"),
+                  !parts[1].isEmpty, !parts[2].isEmpty, parts[1].count <= Self.maxText, parts[2].count <= Self.maxText
+            else { return nil }
+            self.init(kind: .pair, place: .both, text: parts[1], caseSensitive: parts.count == 4, text2: parts[2])
         case .text:
             guard parts.count == 3 || (parts.count == 4 && parts[3] == "cs"),
                   let place = RulePlace(rawValue: parts[1]), !parts[2].isEmpty, parts[2].count <= Self.maxText
@@ -90,6 +101,9 @@ struct SearchRule: Hashable, Identifiable {
             return en ? "\(n) same chars \(place)" : "\(n) одинаковых \(place)"
         case .word:
             return en ? "Word «\(text)»" : "Слово «\(text)»"
+        case .pair:
+            let caseMark = caseSensitive ? " [Aa]" : ""
+            return (en ? "«\(text)» at the start and «\(text2)» at the end" : "«\(text)» в начале и «\(text2)» в конце") + caseMark
         case .text:
             let quoted = "«\(text)»"
             let caseMark = caseSensitive ? " [Aa]" : ""
